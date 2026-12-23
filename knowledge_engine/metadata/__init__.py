@@ -1,0 +1,1 @@
+"""Metadata manifest package."""

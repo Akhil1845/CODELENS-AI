@@ -1,0 +1,51 @@
+"""Code analysis and sandboxed execution endpoints."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+
+from backend.app.database.session import get_db
+from backend.app.dependencies.services import get_project_service
+from backend.app.projects.service import ProjectService
+from backend.app.schemas.api import (
+    CodeAnalysisReport,
+    CodeExecuteRequest,
+    ExecutionResult,
+    ProjectScopedRequest,
+)
+from backend.app.services.orchestration_bridge import resolve_project_workspace
+from code_engine.service import get_code_engine
+from shared.schemas import ExecutionRequest
+
+router = APIRouter(prefix="/code", tags=["Code Engine"])
+
+
+@router.post("/analyze", response_model=CodeAnalysisReport)
+def analyze_code(
+    payload: ProjectScopedRequest,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+) -> CodeAnalysisReport:
+    project = project_service.get_project(db, payload.project_id)
+    workspace = resolve_project_workspace(project)
+    return get_code_engine().analyze_project(project.id, workspace)
+
+
+@router.post("/execute", response_model=ExecutionResult)
+def execute_code_sandboxed(
+    payload: CodeExecuteRequest,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+) -> ExecutionResult:
+    project = project_service.get_project(db, payload.project_id)
+    workspace = resolve_project_workspace(project)
+    req = ExecutionRequest(
+        project_id=project.id,
+        language=payload.language,
+        entrypoint=payload.entrypoint,
+        code=payload.code,
+        timeout_seconds=payload.timeout_seconds,
+        network_disabled=True,
+    )
+    return get_code_engine().execute_sandboxed(req, project_path=workspace)

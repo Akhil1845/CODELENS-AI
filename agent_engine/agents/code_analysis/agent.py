@@ -1,0 +1,45 @@
+"""Code Analysis specialist agent delegating to code_engine/."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from agent_engine.agents.base_specialist import missing_workspace_output
+from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolbox
+from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
+from shared.enums import AgentStatus
+
+
+class CodeAnalysisAgent(BaseAgent):
+    def __init__(self, toolbox: SharedAgentToolbox | None = None) -> None:
+        self._descriptor = AgentDescriptor(
+            agent_id="code_analysis",
+            name="Code Analysis Agent",
+            description="Runs AST symbol, complexity, and duplicate block analysis via code_engine.",
+            owner_module="code_engine",
+            required_tools=["code_engine.analyze_project"],
+            supports_parallel=True,
+            depends_on=["project_analysis"],
+        )
+        self.toolbox = toolbox or get_shared_toolbox()
+
+    @property
+    def descriptor(self) -> AgentDescriptor:
+        return self._descriptor
+
+    async def run(self, agent_input: AgentInput) -> AgentOutput:
+        path = Path(agent_input.project_path or "")
+        if not agent_input.project_path or not path.exists():
+            return missing_workspace_output(self.descriptor.agent_id, agent_input)
+        report = self.toolbox.code_engine.analyze_project(agent_input.project_id, path)
+        return AgentOutput(
+            agent_id=self.descriptor.agent_id,
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            findings=report.findings,
+            summary=(
+                f"Analyzed {report.files_analyzed} Python file(s), {len(report.symbols)} symbol(s), "
+                f"avg complexity {report.average_complexity}, max complexity {report.max_complexity}."
+            ),
+            artifacts={"code_analysis": report.model_dump(mode="json")},
+        )

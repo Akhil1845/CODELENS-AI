@@ -1,0 +1,43 @@
+"""SQLAlchemy ORM model exports for Alembic metadata discovery."""
+
+from backend.app.models.entities import (
+    AgentExecution,
+    AgentResult,
+    AnalysisReport,
+    Approval,
+    AuditLog,
+    BackgroundJob,
+    CodeChange,
+    Conversation,
+    Deployment,
+    Document,
+    EmbeddingMetadata,
+    FindingRecord,
+    Organization,
+    Project,
+    ProjectFile,
+    ProjectMember,
+    RepositorySource,
+    User,
+)
+
+__all__ = [
+    "AgentExecution",
+    "AgentResult",
+    "AnalysisReport",
+    "Approval",
+    "AuditLog",
+    "BackgroundJob",
+    "CodeChange",
+    "Conversation",
+    "Deployment",
+    "Document",
+    "EmbeddingMetadata",
+    "FindingRecord",
+    "Organization",
+    "Project",
+    "ProjectFile",
+    "ProjectMember",
+    "RepositorySource",
+    "User",
+]
