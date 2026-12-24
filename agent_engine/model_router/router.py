@@ -1,7 +1,8 @@
-"""Central model router managing provider selection, availability, fallback, and usage tracking."""
+"""Central model router managing provider selection, availability, fallback, and telemetry."""
 
 from __future__ import annotations
 
+import time
 from collections import Counter
 from functools import lru_cache
 from typing import Any
@@ -13,9 +14,15 @@ from backend.app.core.config import get_settings
 
 
 class ModelRouter:
-    """Routes LLM calls across Ollama and optional cloud adapters with transparent fallback."""
+    """Routes LLM calls across Ollama and optional cloud adapters transparently."""
 
-    def __init__(self, adapters: list[LLMProviderAdapter] | None = None) -> None:
+    def __init__(
+        self,
+        adapters: list[LLMProviderAdapter] | None = None,
+        *,
+        default_provider: str | None = None,
+        agent_model_routes: dict[str, tuple[str, str | None]] | None = None,
+    ) -> None:
         default_adapters: list[LLMProviderAdapter] = adapters or [
             OllamaProviderAdapter(),
             OpenAICompatibleAdapter(),
@@ -23,22 +30,59 @@ class ModelRouter:
             GeminiAdapter(),
         ]
         self._adapters: dict[str, LLMProviderAdapter] = {
-            a.provider_name: a for a in default_adapters
+            a.provider_name.lower(): a for a in default_adapters
+        }
+        self._default_provider_override = default_provider.lower() if default_provider else None
+        self._agent_model_routes: dict[str, tuple[str, str | None]] = {
+            k: (prov.lower(), mdl) for k, (prov, mdl) in (agent_model_routes or {}).items()
         }
         self._usage_counter: Counter[str] = Counter()
+        self._error_counter: Counter[str] = Counter()
+        self._last_errors: dict[str, str] = {}
+
+    def register_adapter(self, adapter: LLMProviderAdapter) -> None:
+        """Register or replace an LLM provider adapter dynamically."""
+        self._adapters[adapter.provider_name.lower()] = adapter
 
     def list_providers(self) -> list[str]:
         return list(self._adapters.keys())
 
+    def _effective_default_provider(self) -> str:
+        if self._default_provider_override:
+            return self._default_provider_override
+        return get_settings().default_llm_provider.lower()
+
+    def resolve_route(
+        self,
+        *,
+        provider: str | None = None,
+        model: str | None = None,
+        task_type: str | None = None,
+    ) -> tuple[str, str | None]:
+        """Resolve target ``(provider, model)`` using explicit args, task routes, or default."""
+        routed_provider: str | None = None
+        routed_model: str | None = None
+        if task_type and task_type in self._agent_model_routes:
+            routed_provider, routed_model = self._agent_model_routes[task_type]
+
+        chosen_provider = (
+            provider or routed_provider or self._effective_default_provider()
+        ).lower()
+        chosen_model = model if model is not None else (
+            routed_model if chosen_provider == routed_provider else None
+        )
+        return chosen_provider, chosen_model
+
     async def check_availability(self) -> dict[str, Any]:
-        settings = get_settings()
         statuses = {}
         for name, adapter in self._adapters.items():
             statuses[name] = await adapter.check_availability()
         return {
-            "default_provider": settings.default_llm_provider,
+            "default_provider": self._effective_default_provider(),
             "providers": statuses,
             "usage_calls": dict(self._usage_counter),
+            "error_counts": dict(self._error_counter),
+            "last_errors": dict(self._last_errors),
         }
 
     async def generate(
@@ -48,46 +92,112 @@ class ModelRouter:
         system_prompt: str | None = None,
         provider: str | None = None,
         model: str | None = None,
+        task_type: str | None = None,
         temperature: float = 0.1,
         timeout_seconds: float = 30.0,
         allow_fallback: bool = True,
     ) -> dict[str, Any]:
-        settings = get_settings()
-        preferred = (provider or settings.default_llm_provider).lower()
+        preferred, target_model = self.resolve_route(
+            provider=provider,
+            model=model,
+            task_type=task_type,
+        )
         order = [preferred]
         if allow_fallback:
-            for candidate in ("ollama", "openai", "anthropic", "gemini"):
+            for candidate in self._adapters:
                 if candidate != preferred:
                     order.append(candidate)
 
         errors: list[str] = []
+        attempts: list[dict[str, Any]] = []
+        last_error_type = "unreachable"
+
         for pname in order:
             adapter = self._adapters.get(pname)
             if not adapter:
-                errors.append(f"Unknown provider '{pname}'.")
+                msg = f"Unknown provider '{pname}'."
+                errors.append(msg)
+                self._error_counter[pname] += 1
+                self._last_errors[pname] = msg
+                last_error_type = "unknown_provider"
+                attempts.append(
+                    {"provider": pname, "model": target_model, "error_type": last_error_type, "error": msg}
+                )
+                if not allow_fallback:
+                    break
                 continue
-            if pname != "ollama" and not adapter.is_configured():
-                errors.append(f"{pname}: API key not configured.")
+
+            if not adapter.is_configured():
+                msg = f"{pname}: provider is not configured."
+                errors.append(msg)
+                self._error_counter[pname] += 1
+                self._last_errors[pname] = msg
+                last_error_type = "not_configured"
+                attempts.append(
+                    {
+                        "provider": pname,
+                        "model": target_model if pname == preferred else adapter.default_model,
+                        "error_type": last_error_type,
+                        "error": msg,
+                    }
+                )
+                if not allow_fallback:
+                    break
                 continue
-            result = await adapter.generate(
-                prompt,
-                system_prompt=system_prompt,
-                model=model if pname == preferred else None,
-                temperature=temperature,
-                timeout_seconds=timeout_seconds,
-            )
+
+            call_model = target_model if pname == preferred else None
+            start = time.perf_counter()
+            try:
+                result = await adapter.generate(
+                    prompt,
+                    system_prompt=system_prompt,
+                    model=call_model,
+                    temperature=temperature,
+                    timeout_seconds=timeout_seconds,
+                )
+            except Exception as exc:
+                result = {
+                    "available": False,
+                    "provider": pname,
+                    "model": call_model or adapter.default_model,
+                    "error_type": "unexpected_error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
+
             if result.get("available"):
                 self._usage_counter[pname] += 1
-                return result
-            errors.append(str(result.get("error") or f"{pname} unavailable"))
+                return {
+                    **result,
+                    "latency_ms": latency_ms,
+                    "attempts": attempts,
+                }
+
+            err_msg = str(result.get("error") or f"{pname} unavailable")
+            err_type = str(result.get("error_type") or "unreachable")
+            errors.append(err_msg)
+            self._error_counter[pname] += 1
+            self._last_errors[pname] = err_msg
+            last_error_type = err_type
+            attempts.append(
+                {
+                    "provider": pname,
+                    "model": result.get("model", call_model or adapter.default_model),
+                    "error_type": err_type,
+                    "error": err_msg,
+                    "latency_ms": latency_ms,
+                }
+            )
             if not allow_fallback:
                 break
 
         return {
             "available": False,
             "provider": preferred,
-            "model": model,
+            "model": target_model,
+            "error_type": last_error_type,
             "error": "; ".join(errors),
+            "attempts": attempts,
         }
 
 

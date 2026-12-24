@@ -1,15 +1,21 @@
 # Multi-Agent Orchestration Architecture
 
-`agent_engine/` implements one central LangGraph `StateGraph` (`CentralOrchestrator`) backed by a shared `AgentRegistry`.
+`agent_engine/` implements one central LangGraph `StateGraph` (`CentralOrchestrator`) backed by a shared `AgentRegistry` with capability metadata, task routing, configurable retries/timeouts, human approval checkpoints, and structured observability.
 
 ```mermaid
 flowchart TD
-    Start(["START"]) --> Plan["plan (Topological Dependency Resolver)"]
-    Plan -->|Default Analysis| Discovery["discovery_stage (project_analysis -> fan-out: technology, llm, agent, rag)"]
-    Plan -->|Project Generation Only| Dependent["dependent_specialists"]
-    Discovery --> Parallel["parallel_specialists (code_analysis, security, testing, devops)"]
-    Parallel --> Dependent["dependent_specialists (debugging, code_review, refactoring, documentation, project_generation)"]
-    Dependent --> Aggregate["aggregate (Evaluate AgentOutput Contracts & Summarize)"]
+    Start(["START"]) --> Plan["plan (Task Routing + Topological Dependency Resolver)"]
+    Plan --> Approval["approval_gate (Stateless Block or LangGraph interrupt)"]
+    Approval -->|Blocked / Rejected| Aggregate["aggregate (Evaluate AgentOutput Contracts & Summarize)"]
+    Approval -->|Approved: Discovery| Discovery["discovery_stage (project_analysis -> fan-out: technology, llm, agent, rag)"]
+    Approval -->|Approved: Parallel Only| Parallel["parallel_specialists (code_analysis, security, testing, devops, custom parallel)"]
+    Approval -->|Approved: Dependent Only| Dependent["dependent_specialists (layered topological execution)"]
+    Discovery -->|Parallel Targets| Parallel
+    Discovery -->|Dependent Only| Dependent
+    Discovery -->|No Remaining| Aggregate
+    Parallel -->|Dependent Targets| Dependent
+    Parallel -->|No Remaining| Aggregate
+    Dependent --> Aggregate
     Aggregate --> End(["END"])
 ```
 
@@ -26,10 +32,51 @@ Every agent inherits from `BaseAgent` (`shared/contracts/agent_interface.py`) an
 - `execution_time`
 - `summary`
 - `artifacts`
-- `metadata`
+- `metadata` (enriched by orchestrator with `attempts`, `max_retries`, `timeout_seconds`, `timed_out`)
+
+## Specialist Coverage
+
+The default registry registers 14 specialist agents covering CodeLens AI's core capabilities:
+
+- **Project Analysis**: `project_analysis` (deterministic without an LLM)
+- **Architecture Understanding**: `project_analysis`, `technology_detection`, `llm_discovery`, `agent_discovery`, `code_analysis`
+- **Code Review**: `code_review`, `refactoring`
+- **Debugging**: `debugging`
+- **Security**: `security`
+- **Testing**: `testing`
+- **RAG Assistant**: `rag_discovery`
+- **Documentation**: `documentation`
+- **Project Generation**: `project_generation`
+- **Deployment Assistant**: `devops`
+
+## Shared Workflow State (`WorkflowState`)
+
+Nodes communicate strictly through typed `WorkflowState` (`agent_engine/state/workflow_state.py`), including:
+
+- Project & task context: `project_id`, `project_path`, `task_id`, `instruction`, `parameters`
+- Routing & planning: `requested_agents`, `selected_agents`, `execution_plan`, `routing_reason`
+- Execution controls: `model_provider`, `model_name`, `retry_config`
+- Approval state: `approval_required`, `approval_status`, `approval_gate`
+- Results & observability: `agent_outputs`, `intelligence_report`, `rag_indexed`, `errors`, `execution_logs`, `evaluation_summary`, `summary`, `status`, `started_at`, `completed_at`, `total_execution_time`
+
+## Retries, Timeouts & Failure Isolation
+
+- Configurable at orchestrator initialization (`max_retries`, `retry_backoff_seconds`, `default_timeout_seconds`) or per `execute()` call.
+- Every attempt is wrapped in `asyncio.wait_for(...)`; timeouts produce explicit `FAILED` outputs with `metadata["timed_out"] = True`.
+- Unhandled exceptions inside custom `BaseAgent.execute()` overrides are captured per agent so sibling parallel agents complete safely.
+- `BLOCKED` and `CANCELLED` statuses are never retried.
+- Only actually executed agents are included in `agent_outputs`.
+
+## Human Approval Gate (`agent_engine/checkpoints/approval.py`)
+
+- Triggers on `SENSITIVE_ACTION_TYPES` (`production_deploy`, `destructive_git`, `apply_code_patch`, `github_push`), `environment="production"`, `deploy_execute=True` with `devops`, or explicit `require_approval=True`.
+- Without a checkpointer, blocks before executing specialists and returns `status="blocked"`, `approval_required=True`, `approval_status="pending"`.
+- With a LangGraph checkpointer (e.g., `MemorySaver`), pauses via `interrupt()` and resumes via `CentralOrchestrator.resume_approval(...)`.
 
 ## Model Router (`agent_engine/model_router/`)
 
 - Supports **Ollama** locally (`http://localhost:11434`) without requiring cloud keys.
-- Supports **OpenAI-compatible**, **Anthropic**, and **Google Gemini** adapters via environment variables.
-- Tracks per-provider usage calls and reports unavailability honestly when credentials or local Ollama are absent.
+- Supports **OpenAI-compatible**, **Anthropic**, and **Google Gemini** adapters via environment variables (`backend/app/core/config.py`).
+- Supports task/agent-level model routing via `agent_model_routes` and dynamic adapter registration.
+- Tracks `usage_calls`, `error_counts`, `last_errors`, and per-attempt latency.
+- Classifies failures explicitly (`not_configured`, `unknown_provider`, `unreachable`, `timeout`, `model_unavailable`, `http_error`, `invalid_response`, `unexpected_error`) and never fabricates LLM results.

@@ -3,78 +3,307 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 import uuid
 from functools import lru_cache
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 
-from agent_engine.checkpoints.approval import requires_human_approval
-from agent_engine.evaluation.evaluator import evaluate_agent_output
+from agent_engine.checkpoints.approval import (
+    ApprovalDecision,
+    ApprovalGateResult,
+    evaluate_workflow_approval,
+    requires_human_approval,
+)
+from agent_engine.evaluation.evaluator import evaluate_agent_output, evaluate_workflow
+from agent_engine.observability import record_event, utc_iso_now
 from agent_engine.registry.bootstrap import register_default_agents
 from agent_engine.registry.registry import AgentRegistry, get_agent_registry
-from agent_engine.state.workflow_state import WorkflowState
+from agent_engine.state.workflow_state import RetryConfig, WorkflowState
 from agent_engine.workflows.definitions import (
     DEFAULT_ANALYSIS_WORKFLOW,
     DEPENDENT_SPECIALISTS,
     DISCOVERY_FANOUT_AGENTS,
     PARALLEL_SPECIALISTS,
 )
-from shared.contracts.agent_interface import AgentInput
-from shared.enums import AgentStatus
+from shared.contracts.agent_interface import AgentInput, AgentOutput
+from shared.enums import AgentStatus, ApprovalStatus
 from shared.utilities import validate_project_id
+
+_BUILTIN_STAGE_AGENTS: frozenset[str] = frozenset(
+    ("project_analysis", *DISCOVERY_FANOUT_AGENTS, *PARALLEL_SPECIALISTS, *DEPENDENT_SPECIALISTS)
+)
+_NON_RETRYABLE_STATUSES: frozenset[str] = frozenset(
+    {AgentStatus.BLOCKED.value, AgentStatus.CANCELLED.value}
+)
 
 
 class CentralOrchestrator:
     """Single central LangGraph orchestrator for CodeLens AI."""
 
-    def __init__(self, registry: AgentRegistry | None = None) -> None:
+    def __init__(
+        self,
+        registry: AgentRegistry | None = None,
+        *,
+        max_retries: int = 0,
+        retry_backoff_seconds: float = 0.0,
+        default_timeout_seconds: float | None = None,
+        checkpointer: Any = None,
+    ) -> None:
         self.registry = registry or register_default_agents(get_agent_registry())
+        self.default_retry_config = RetryConfig(
+            max_retries=max_retries,
+            retry_backoff_seconds=retry_backoff_seconds,
+            default_timeout_seconds=default_timeout_seconds,
+        )
+        self._checkpointer = checkpointer
         self._graph = self._build_graph()
 
     def _build_graph(self):
         builder = StateGraph(WorkflowState)
         builder.add_node("plan", self._plan_node)
+        builder.add_node("approval_gate", self._approval_gate_node)
         builder.add_node("discovery_stage", self._discovery_stage_node)
         builder.add_node("parallel_specialists", self._parallel_specialists_node)
         builder.add_node("dependent_specialists", self._dependent_specialists_node)
         builder.add_node("aggregate", self._aggregate_node)
 
         builder.add_edge(START, "plan")
+        builder.add_edge("plan", "approval_gate")
         builder.add_conditional_edges(
-            "plan",
-            self._route_after_plan,
+            "approval_gate",
+            self._route_after_approval,
             {
+                "blocked": "aggregate",
                 "discovery": "discovery_stage",
-                "dependent_only": "dependent_specialists",
+                "parallel": "parallel_specialists",
+                "dependent": "dependent_specialists",
+                "aggregate": "aggregate",
             },
         )
-        builder.add_edge("discovery_stage", "parallel_specialists")
-        builder.add_edge("parallel_specialists", "dependent_specialists")
+        builder.add_conditional_edges(
+            "discovery_stage",
+            self._route_after_discovery,
+            {
+                "parallel": "parallel_specialists",
+                "dependent": "dependent_specialists",
+                "aggregate": "aggregate",
+            },
+        )
+        builder.add_conditional_edges(
+            "parallel_specialists",
+            self._route_after_parallel,
+            {
+                "dependent": "dependent_specialists",
+                "aggregate": "aggregate",
+            },
+        )
         builder.add_edge("dependent_specialists", "aggregate")
         builder.add_edge("aggregate", END)
-        return builder.compile()
+        return builder.compile(checkpointer=self._checkpointer)
 
-    def _route_after_plan(self, state: WorkflowState) -> str:
+    def _discovery_targets(self, plan: list[str]) -> list[str]:
+        return [
+            aid for aid in ("project_analysis", *DISCOVERY_FANOUT_AGENTS) if aid in plan
+        ]
+
+    def _parallel_targets(self, plan: list[str], executed: set[str]) -> list[str]:
+        targets = [aid for aid in PARALLEL_SPECIALISTS if aid in plan and aid not in executed]
+        for aid in plan:
+            if aid in _BUILTIN_STAGE_AGENTS or aid in executed:
+                continue
+            descriptor = self.registry.get(aid).descriptor
+            deps_in_plan = [dep for dep in descriptor.depends_on if dep in plan]
+            if descriptor.supports_parallel and all(dep in executed for dep in deps_in_plan):
+                targets.append(aid)
+        return targets
+
+    def _has_dependent_targets(self, plan: list[str], executed: set[str]) -> bool:
+        for aid in plan:
+            if aid in executed:
+                continue
+            if aid in DEPENDENT_SPECIALISTS or aid not in _BUILTIN_STAGE_AGENTS:
+                return True
+        return False
+
+    def _next_stage_after_discovery(self, state: WorkflowState) -> str:
         plan = state.get("execution_plan", [])
-        if plan == ["project_generation"]:
-            return "dependent_only"
-        return "discovery"
+        executed = set(state.get("agent_outputs", {}).keys())
+        if self._parallel_targets(plan, executed):
+            return "parallel"
+        if self._has_dependent_targets(plan, executed):
+            return "dependent"
+        return "aggregate"
+
+    def _route_after_approval(self, state: WorkflowState) -> str:
+        if state.get("approval_required") and state.get("approval_status") in {
+            ApprovalStatus.PENDING.value,
+            ApprovalStatus.REJECTED.value,
+        }:
+            return "blocked"
+        plan = state.get("execution_plan", [])
+        if not plan:
+            return "aggregate"
+        if self._discovery_targets(plan):
+            return "discovery"
+        executed = set(state.get("agent_outputs", {}).keys())
+        if self._parallel_targets(plan, executed):
+            return "parallel"
+        if self._has_dependent_targets(plan, executed):
+            return "dependent"
+        return "aggregate"
+
+    def _route_after_discovery(self, state: WorkflowState) -> str:
+        return self._next_stage_after_discovery(state)
+
+    def _route_after_parallel(self, state: WorkflowState) -> str:
+        plan = state.get("execution_plan", [])
+        executed = set(state.get("agent_outputs", {}).keys())
+        if self._has_dependent_targets(plan, executed):
+            return "dependent"
+        return "aggregate"
+
+    def _resolve_retry_config(self, state: WorkflowState) -> RetryConfig:
+        raw = state.get("retry_config")
+        if raw:
+            return RetryConfig.model_validate(raw)
+        return self.default_retry_config
 
     async def _plan_node(self, state: WorkflowState) -> dict[str, Any]:
-        requested = state.get("requested_agents") or list(DEFAULT_ANALYSIS_WORKFLOW)
-        plan = self.registry.resolve_execution_plan(requested)
+        logs = list(state.get("execution_logs", []))
+        parameters = state.get("parameters", {})
+        requested = state.get("requested_agents")
+
+        if requested:
+            selected = list(requested)
+            routing_reason = "explicit_requested_agents"
+        elif parameters.get("auto_route") is True:
+            selected = self.registry.select_agents_for_task(
+                state.get("instruction", ""),
+                fallback_agents=list(DEFAULT_ANALYSIS_WORKFLOW),
+            )
+            routing_reason = "capability_keyword_routing"
+        else:
+            selected = list(DEFAULT_ANALYSIS_WORKFLOW)
+            routing_reason = "default_analysis_workflow"
+
+        plan = self.registry.resolve_execution_plan(selected)
+        record_event(
+            logs,
+            task_id=state["task_id"],
+            project_id=state["project_id"],
+            node="plan",
+            event="plan_resolved",
+            status=AgentStatus.RUNNING.value,
+            details={
+                "routing_reason": routing_reason,
+                "selected_agents": selected,
+                "execution_plan": plan,
+            },
+        )
         return {
+            "selected_agents": selected,
             "execution_plan": plan,
+            "routing_reason": routing_reason,
             "agent_outputs": dict(state.get("agent_outputs", {})),
             "errors": list(state.get("errors", [])),
+            "execution_logs": logs,
             "approval_required": False,
+            "approval_status": ApprovalStatus.APPROVED.value,
+        }
+
+    async def _approval_gate_node(self, state: WorkflowState) -> dict[str, Any]:
+        logs = list(state.get("execution_logs", []))
+        errors = list(state.get("errors", []))
+        plan = state.get("execution_plan", [])
+        gate: ApprovalGateResult = evaluate_workflow_approval(plan, state.get("parameters"))
+
+        if gate.requires_approval and gate.status == ApprovalStatus.PENDING and self._checkpointer:
+            record_event(
+                logs,
+                task_id=state["task_id"],
+                project_id=state["project_id"],
+                node="approval_gate",
+                event="approval_interrupt",
+                status=ApprovalStatus.PENDING.value,
+                details=gate.model_dump(mode="json"),
+            )
+            resume_payload = interrupt(
+                {
+                    "task_id": state["task_id"],
+                    "project_id": state["project_id"],
+                    "execution_plan": plan,
+                    "approval_gate": gate.model_dump(mode="json"),
+                }
+            )
+            if isinstance(resume_payload, dict) and "approved" in resume_payload:
+                decision = ApprovalDecision.model_validate(resume_payload)
+            else:
+                decision = ApprovalDecision(approved=bool(resume_payload))
+            gate = ApprovalGateResult(
+                action_type=gate.action_type,
+                requires_approval=True,
+                status=ApprovalStatus.APPROVED if decision.approved else ApprovalStatus.REJECTED,
+                reason=decision.reason
+                or (
+                    "Explicit human approval granted."
+                    if decision.approved
+                    else "Explicit human approval rejected."
+                ),
+                triggered_by=gate.triggered_by,
+                decision=decision,
+            )
+
+        event_name = (
+            "approval_blocked"
+            if gate.requires_approval and gate.status != ApprovalStatus.APPROVED
+            else "approval_checked"
+        )
+        level = logging.WARNING if event_name == "approval_blocked" else logging.INFO
+        record_event(
+            logs,
+            task_id=state["task_id"],
+            project_id=state["project_id"],
+            node="approval_gate",
+            event=event_name,
+            status=gate.status.value,
+            details=gate.model_dump(mode="json"),
+            level=level,
+        )
+
+        if gate.requires_approval and gate.status != ApprovalStatus.APPROVED:
+            errors.append(gate.reason)
+
+        return {
+            "approval_required": gate.requires_approval,
+            "approval_status": gate.status.value,
+            "approval_gate": gate.model_dump(mode="json"),
+            "errors": errors,
+            "execution_logs": logs,
         }
 
     async def _run_single_agent(
         self, agent_id: str, state: WorkflowState
-    ) -> tuple[str, dict[str, Any]]:
+    ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
         agent = self.registry.get(agent_id)
+        retry_cfg = self._resolve_retry_config(state)
+        agent_events: list[dict[str, Any]] = []
+
+        params = dict(state.get("parameters", {}))
+        if state.get("model_provider") and "provider" not in params:
+            params["provider"] = state["model_provider"]
+        if state.get("model_name") and "model" not in params:
+            params["model"] = state["model_name"]
+
+        effective_timeout = float(
+            retry_cfg.default_timeout_seconds
+            if retry_cfg.default_timeout_seconds is not None
+            else agent.descriptor.timeout_seconds
+        )
+        clamped_input_timeout = max(1, min(600, int(effective_timeout) or 1))
         agent_input = AgentInput(
             project_id=state["project_id"],
             task_id=state["task_id"],
@@ -84,23 +313,186 @@ class CentralOrchestrator:
                 "intelligence_report": state.get("intelligence_report"),
                 "agent_outputs": state.get("agent_outputs", {}),
             },
-            parameters=state.get("parameters", {}),
-            timeout_seconds=agent.descriptor.timeout_seconds,
+            parameters=params,
+            timeout_seconds=clamped_input_timeout,
+            correlation_id=state["task_id"],
         )
-        output = await agent.execute(agent_input)
-        return agent_id, output.model_dump(mode="json")
+
+        record_event(
+            agent_events,
+            task_id=state["task_id"],
+            project_id=state["project_id"],
+            node="agent_runner",
+            event="agent_started",
+            status=AgentStatus.RUNNING.value,
+            agent_id=agent_id,
+            details={"timeout_seconds": effective_timeout, "max_retries": retry_cfg.max_retries},
+        )
+
+        last_output: AgentOutput | None = None
+        for attempt in range(1, retry_cfg.max_retries + 2):
+            start = time.perf_counter()
+            timed_out = False
+            try:
+                output = await asyncio.wait_for(
+                    agent.execute(agent_input),
+                    timeout=effective_timeout,
+                )
+            except TimeoutError:
+                timed_out = True
+                elapsed = round(time.perf_counter() - start, 4)
+                output = AgentOutput(
+                    agent_id=agent_id,
+                    status=AgentStatus.FAILED,
+                    project_id=state["project_id"],
+                    errors=[
+                        f"TimeoutError: Agent '{agent_id}' exceeded timeout of {effective_timeout}s."
+                    ],
+                    execution_time=elapsed,
+                    summary=f"Agent '{agent_id}' timed out after {effective_timeout}s.",
+                    metadata={
+                        "task_id": state["task_id"],
+                        "correlation_id": state["task_id"],
+                        "owner_module": agent.descriptor.owner_module,
+                        "timed_out": True,
+                    },
+                )
+            except Exception as exc:
+                elapsed = round(time.perf_counter() - start, 4)
+                output = AgentOutput(
+                    agent_id=agent_id,
+                    status=AgentStatus.FAILED,
+                    project_id=state["project_id"],
+                    errors=[f"{type(exc).__name__}: {exc}"],
+                    execution_time=elapsed,
+                    summary=f"Agent '{agent_id}' raised an unhandled exception.",
+                    metadata={
+                        "task_id": state["task_id"],
+                        "correlation_id": state["task_id"],
+                        "owner_module": agent.descriptor.owner_module,
+                    },
+                )
+
+            last_output = output.model_copy(
+                update={
+                    "agent_id": agent_id,
+                    "project_id": state["project_id"],
+                    "metadata": {
+                        **output.metadata,
+                        "attempts": attempt,
+                        "max_retries": retry_cfg.max_retries,
+                        "timeout_seconds": effective_timeout,
+                        "timed_out": timed_out or bool(output.metadata.get("timed_out", False)),
+                    },
+                }
+            )
+
+            status_value = last_output.status.value
+            if status_value == AgentStatus.COMPLETED.value or status_value == AgentStatus.PARTIALLY_COMPLETED.value:
+                record_event(
+                    agent_events,
+                    task_id=state["task_id"],
+                    project_id=state["project_id"],
+                    node="agent_runner",
+                    event="agent_completed",
+                    status=status_value,
+                    agent_id=agent_id,
+                    attempt=attempt,
+                    duration_seconds=last_output.execution_time,
+                )
+                break
+
+            if status_value in _NON_RETRYABLE_STATUSES:
+                record_event(
+                    agent_events,
+                    task_id=state["task_id"],
+                    project_id=state["project_id"],
+                    node="agent_runner",
+                    event="agent_blocked",
+                    status=status_value,
+                    agent_id=agent_id,
+                    attempt=attempt,
+                    duration_seconds=last_output.execution_time,
+                    details={"errors": last_output.errors},
+                    level=logging.WARNING,
+                )
+                break
+
+            if timed_out:
+                record_event(
+                    agent_events,
+                    task_id=state["task_id"],
+                    project_id=state["project_id"],
+                    node="agent_runner",
+                    event="agent_timed_out",
+                    status=status_value,
+                    agent_id=agent_id,
+                    attempt=attempt,
+                    duration_seconds=last_output.execution_time,
+                    details={"timeout_seconds": effective_timeout},
+                    level=logging.WARNING,
+                )
+
+            is_retryable = bool(last_output.metadata.get("retryable", True))
+            if attempt <= retry_cfg.max_retries and is_retryable:
+                record_event(
+                    agent_events,
+                    task_id=state["task_id"],
+                    project_id=state["project_id"],
+                    node="agent_runner",
+                    event="agent_retry_scheduled",
+                    status=status_value,
+                    agent_id=agent_id,
+                    attempt=attempt,
+                    details={
+                        "next_attempt": attempt + 1,
+                        "backoff_seconds": retry_cfg.retry_backoff_seconds,
+                        "errors": last_output.errors,
+                    },
+                    level=logging.WARNING,
+                )
+                if retry_cfg.retry_backoff_seconds > 0:
+                    await asyncio.sleep(retry_cfg.retry_backoff_seconds)
+                continue
+
+            record_event(
+                agent_events,
+                task_id=state["task_id"],
+                project_id=state["project_id"],
+                node="agent_runner",
+                event="agent_failed",
+                status=status_value,
+                agent_id=agent_id,
+                attempt=attempt,
+                duration_seconds=last_output.execution_time,
+                details={"errors": last_output.errors},
+                level=logging.ERROR,
+            )
+            break
+
+        assert last_output is not None
+        return agent_id, last_output.model_dump(mode="json"), agent_events
+
+    async def _run_batch(
+        self, agent_ids: list[str], state: WorkflowState
+    ) -> list[tuple[str, dict[str, Any], list[dict[str, Any]]]]:
+        if not agent_ids:
+            return []
+        return await asyncio.gather(*(self._run_single_agent(aid, state) for aid in agent_ids))
 
     async def _discovery_stage_node(self, state: WorkflowState) -> dict[str, Any]:
         plan = state.get("execution_plan", [])
         outputs = dict(state.get("agent_outputs", {}))
         errors = list(state.get("errors", []))
+        logs = list(state.get("execution_logs", []))
         intel_report = state.get("intelligence_report")
         rag_indexed = bool(state.get("rag_indexed", False))
 
         if "project_analysis" in plan:
-            aid, out = await self._run_single_agent("project_analysis", state)
+            aid, out, events = await self._run_single_agent("project_analysis", state)
             outputs[aid] = out
             errors.extend(out.get("errors", []))
+            logs.extend(events)
             intel_report = out.get("artifacts", {}).get("intelligence_report")
 
         next_state: WorkflowState = {
@@ -109,36 +501,32 @@ class CentralOrchestrator:
             "intelligence_report": intel_report,
         }
         fanout_targets = [aid for aid in DISCOVERY_FANOUT_AGENTS if aid in plan]
-        if fanout_targets:
-            results = await asyncio.gather(
-                *(self._run_single_agent(aid, next_state) for aid in fanout_targets)
-            )
-            for aid, out in results:
-                outputs[aid] = out
-                errors.extend(out.get("errors", []))
-                if aid == "rag_discovery" and out.get("status") == AgentStatus.COMPLETED.value:
-                    rag_indexed = True
+        for aid, out, events in await self._run_batch(fanout_targets, next_state):
+            outputs[aid] = out
+            errors.extend(out.get("errors", []))
+            logs.extend(events)
+            if aid == "rag_discovery" and out.get("status") == AgentStatus.COMPLETED.value:
+                rag_indexed = True
 
         return {
             "agent_outputs": outputs,
             "intelligence_report": intel_report,
             "rag_indexed": rag_indexed,
             "errors": errors,
+            "execution_logs": logs,
         }
 
     async def _parallel_specialists_node(self, state: WorkflowState) -> dict[str, Any]:
         plan = state.get("execution_plan", [])
         outputs = dict(state.get("agent_outputs", {}))
         errors = list(state.get("errors", []))
+        logs = list(state.get("execution_logs", []))
 
-        targets = [aid for aid in PARALLEL_SPECIALISTS if aid in plan]
-        if targets:
-            results = await asyncio.gather(
-                *(self._run_single_agent(aid, state) for aid in targets)
-            )
-            for aid, out in results:
-                outputs[aid] = out
-                errors.extend(out.get("errors", []))
+        targets = self._parallel_targets(plan, set(outputs.keys()))
+        for aid, out, events in await self._run_batch(targets, state):
+            outputs[aid] = out
+            errors.extend(out.get("errors", []))
+            logs.extend(events)
 
         approval_gate = requires_human_approval(
             "production_deploy" if "devops" in targets else "analysis",
@@ -147,31 +535,60 @@ class CentralOrchestrator:
         return {
             "agent_outputs": outputs,
             "errors": errors,
-            "approval_required": bool(approval_gate["requires_approval"]),
+            "execution_logs": logs,
+            "approval_required": bool(state.get("approval_required"))
+            or bool(approval_gate["requires_approval"]),
         }
 
     async def _dependent_specialists_node(self, state: WorkflowState) -> dict[str, Any]:
         plan = state.get("execution_plan", [])
         outputs = dict(state.get("agent_outputs", {}))
         errors = list(state.get("errors", []))
+        logs = list(state.get("execution_logs", []))
 
-        targets = [aid for aid in DEPENDENT_SPECIALISTS if aid in plan]
-        if targets:
-            results = await asyncio.gather(
-                *(self._run_single_agent(aid, state) for aid in targets)
-            )
-            for aid, out in results:
+        # Execute built-in dependent specialists and any remaining custom agents
+        # in topological layers so custom dependency chains work automatically.
+        remaining = [aid for aid in plan if aid not in outputs]
+        while remaining:
+            executed_now = set(outputs.keys())
+            ready: list[str] = []
+            for aid in remaining:
+                deps_in_plan = [
+                    dep for dep in self.registry.get(aid).descriptor.depends_on if dep in plan
+                ]
+                if all(dep in executed_now for dep in deps_in_plan):
+                    ready.append(aid)
+
+            if not ready:
+                # Defensive guard: should never happen after topological sort.
+                ready = list(remaining)
+
+            layer_state: WorkflowState = {**state, "agent_outputs": outputs}
+            for aid, out, events in await self._run_batch(ready, layer_state):
                 outputs[aid] = out
                 errors.extend(out.get("errors", []))
+                logs.extend(events)
 
-        return {"agent_outputs": outputs, "errors": errors}
+            ready_set = set(ready)
+            remaining = [aid for aid in remaining if aid not in ready_set]
+
+        return {"agent_outputs": outputs, "errors": errors, "execution_logs": logs}
 
     async def _aggregate_node(self, state: WorkflowState) -> dict[str, Any]:
         outputs = state.get("agent_outputs", {})
-        evaluations = {aid: evaluate_agent_output(out) for aid, out in outputs.items()}
+        logs = list(state.get("execution_logs", []))
+        evaluated_outputs = {
+            aid: {**out, "evaluation": evaluate_agent_output(out)} for aid, out in outputs.items()
+        }
 
-        statuses = {out.get("status") for out in outputs.values()}
-        if not outputs:
+        approval_blocked = bool(state.get("approval_required")) and state.get(
+            "approval_status"
+        ) in {ApprovalStatus.PENDING.value, ApprovalStatus.REJECTED.value}
+
+        statuses = {out.get("status") for out in evaluated_outputs.values()}
+        if approval_blocked and not evaluated_outputs:
+            overall = AgentStatus.BLOCKED
+        elif not evaluated_outputs:
             overall = AgentStatus.COMPLETED
         elif statuses == {AgentStatus.COMPLETED.value}:
             overall = AgentStatus.COMPLETED
@@ -182,17 +599,54 @@ class CentralOrchestrator:
         else:
             overall = AgentStatus.PARTIALLY_COMPLETED
 
-        summary_parts = [
-            f"{aid}: {out.get('status')} — {out.get('summary', '')}"
-            for aid, out in outputs.items()
-        ]
+        total_elapsed = round(
+            sum(float(out.get("execution_time", 0.0)) for out in evaluated_outputs.values()), 4
+        )
+        completed_at = utc_iso_now()
+        evaluation_summary = evaluate_workflow(
+            evaluated_outputs,
+            logs,
+            total_execution_time=total_elapsed,
+        )
+
+        if approval_blocked and not evaluated_outputs:
+            summary = (
+                f"Workflow blocked pending human approval: "
+                f"{state.get('approval_gate', {}).get('reason', 'Approval required.')}"
+            )
+        else:
+            summary_parts = [
+                f"{aid}: {out.get('status')} — {out.get('summary', '')}"
+                for aid, out in evaluated_outputs.items()
+            ]
+            summary = f"Executed {len(evaluated_outputs)} agent(s). " + " | ".join(
+                summary_parts[:6]
+            )
+
+        record_event(
+            logs,
+            task_id=state["task_id"],
+            project_id=state["project_id"],
+            node="aggregate",
+            event="workflow_completed",
+            status=overall.value,
+            duration_seconds=total_elapsed,
+            details=evaluation_summary,
+        )
         return {
             "status": overall.value,
-            "summary": f"Executed {len(outputs)} agent(s). " + " | ".join(summary_parts[:6]),
-            "agent_outputs": {
-                aid: {**out, "evaluation": evaluations[aid]} for aid, out in outputs.items()
-            },
+            "summary": summary,
+            "agent_outputs": evaluated_outputs,
+            "evaluation_summary": evaluation_summary,
+            "execution_logs": logs,
+            "completed_at": completed_at,
+            "total_execution_time": total_elapsed,
         }
+
+    def _build_config(self, thread_id: str | None) -> dict[str, Any] | None:
+        if not self._checkpointer:
+            return None
+        return {"configurable": {"thread_id": thread_id or uuid.uuid4().hex}}
 
     async def execute(
         self,
@@ -202,25 +656,88 @@ class CentralOrchestrator:
         instruction: str,
         requested_agents: list[str] | None = None,
         parameters: dict[str, Any] | None = None,
+        max_retries: int | None = None,
+        retry_backoff_seconds: float | None = None,
+        default_timeout_seconds: float | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        thread_id: str | None = None,
     ) -> dict[str, Any]:
         pid = validate_project_id(project_id)
+        params = dict(parameters or {})
+        retry_cfg = RetryConfig(
+            max_retries=(
+                max_retries if max_retries is not None else self.default_retry_config.max_retries
+            ),
+            retry_backoff_seconds=(
+                retry_backoff_seconds
+                if retry_backoff_seconds is not None
+                else self.default_retry_config.retry_backoff_seconds
+            ),
+            default_timeout_seconds=(
+                default_timeout_seconds
+                if default_timeout_seconds is not None
+                else self.default_retry_config.default_timeout_seconds
+            ),
+        )
+        task_id = uuid.uuid4().hex[:16]
+        logs: list[dict[str, Any]] = []
+        record_event(
+            logs,
+            task_id=task_id,
+            project_id=pid,
+            node="orchestrator",
+            event="workflow_started",
+            status=AgentStatus.RUNNING.value,
+            details={"requested_agents": requested_agents},
+        )
         initial_state: WorkflowState = {
             "project_id": pid,
             "project_path": project_path or "",
-            "task_id": uuid.uuid4().hex[:16],
+            "task_id": task_id,
             "instruction": instruction,
-            "requested_agents": requested_agents or list(DEFAULT_ANALYSIS_WORKFLOW),
+            "requested_agents": list(requested_agents) if requested_agents is not None else [],
+            "selected_agents": [],
             "execution_plan": [],
-            "parameters": parameters or {},
+            "routing_reason": "",
+            "parameters": params,
+            "model_provider": provider or params.get("provider"),
+            "model_name": model or params.get("model"),
+            "retry_config": retry_cfg.model_dump(mode="json"),
             "agent_outputs": {},
             "intelligence_report": None,
             "rag_indexed": False,
             "approval_required": False,
+            "approval_status": ApprovalStatus.APPROVED.value,
+            "approval_gate": {},
+            "execution_logs": logs,
+            "evaluation_summary": {},
             "errors": [],
             "summary": "",
             "status": AgentStatus.RUNNING.value,
+            "started_at": utc_iso_now(),
         }
+        config = self._build_config(thread_id)
+        if config is not None:
+            return await self._graph.ainvoke(initial_state, config=config)
         return await self._graph.ainvoke(initial_state)
+
+    async def resume_approval(
+        self,
+        *,
+        thread_id: str,
+        approved: bool,
+        actor: str | None = None,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Resume a checkpointer-paused workflow after an explicit human approval decision."""
+        if not self._checkpointer:
+            raise ValueError("Cannot resume approval without a configured LangGraph checkpointer.")
+        decision = ApprovalDecision(approved=approved, actor=actor, reason=reason)
+        return await self._graph.ainvoke(
+            Command(resume=decision.model_dump(mode="json")),
+            config={"configurable": {"thread_id": thread_id}},
+        )
 
 
 @lru_cache(maxsize=1)
