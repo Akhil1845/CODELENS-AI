@@ -15,6 +15,7 @@ export function AuthDialog() {
     useApp();
 
   const [formError, setFormError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [serverUnreachable, setServerUnreachable] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -39,6 +40,7 @@ export function AuthDialog() {
 
   const clearErrors = () => {
     setFormError(null);
+    setNotice(null);
     setServerUnreachable(false);
     setErrSigninEmail(null);
     setErrSigninPassword(null);
@@ -60,6 +62,7 @@ export function AuthDialog() {
 
   const executeSignIn = async () => {
     setFormError(null);
+    setNotice(null);
     setServerUnreachable(false);
 
     const trimmedEmail = signinEmail.trim();
@@ -109,6 +112,7 @@ export function AuthDialog() {
 
   const executeCreate = async () => {
     setFormError(null);
+    setNotice(null);
     setServerUnreachable(false);
 
     const trimmedName = createName.trim();
@@ -190,6 +194,18 @@ export function AuthDialog() {
     } else {
       void executeCreate();
     }
+  };
+
+  // TODO: Wire up Google OAuth once the backend auth provider is implemented.
+  const handleGoogleSignIn = () => {
+    setFormError(null);
+    setNotice('Continue with Google is not yet available. Please sign in with email for now.');
+  };
+
+  // TODO: Wire up password reset flow once the backend endpoint is implemented.
+  const handleForgotPassword = () => {
+    setFormError(null);
+    setNotice('Password reset is not yet available. Please contact your administrator.');
   };
 
   return (
@@ -275,6 +291,56 @@ export function AuthDialog() {
           />
         )}
 
+        {/* Info Notice Banner */}
+        {notice && (
+          <div
+            className="p-sm rounded bg-accent-soft border border-border flex items-start gap-sm"
+            role="status"
+          >
+            <span
+              className="w-2 h-2 rounded-full bg-accent mt-1.5 shrink-0"
+              aria-hidden="true"
+            />
+            <p className="font-body text-body-sm text-on-surface">{notice}</p>
+          </div>
+        )}
+
+        {/* Continue with Google */}
+        <button
+          type="button"
+          onClick={handleGoogleSignIn}
+          className="w-full h-8 px-md rounded bg-surface border border-border-strong text-on-surface font-label text-label-md hover:bg-surface-elevated flex items-center justify-center gap-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text transition-colors duration-state-change ease-state-change"
+        >
+          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              fill="#4285F4"
+              d="M23.52 12.27c0-.85-.08-1.66-.22-2.45H12v4.64h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.09 3.59-5.16 3.59-8.81z"
+            />
+            <path
+              fill="#34A853"
+              d="M12 24c3.24 0 5.96-1.07 7.94-2.91l-3.87-3c-1.07.72-2.45 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09A12 12 0 0 0 12 24z"
+            />
+            <path
+              fill="#FBBC05"
+              d="M5.27 14.28A7.2 7.2 0 0 1 4.89 12c0-.79.14-1.56.38-2.28V6.63H1.29a12 12 0 0 0 0 10.74l3.98-3.09z"
+            />
+            <path
+              fill="#EA4335"
+              d="M12 4.77c1.76 0 3.34.6 4.58 1.8l3.44-3.44A11.98 11.98 0 0 0 12 0 12 12 0 0 0 1.29 6.63l3.98 3.09C6.22 6.88 8.87 4.77 12 4.77z"
+            />
+          </svg>
+          <span>Continue with Google</span>
+        </button>
+
+        {/* Divider */}
+        <div className="flex items-center gap-sm" aria-hidden="true">
+          <div className="flex-1 border-t border-border" />
+          <span className="font-body text-body-sm text-on-surface-muted whitespace-nowrap">
+            or continue with email
+          </span>
+          <div className="flex-1 border-t border-border" />
+        </div>
+
         {/* SIGN IN FORM */}
         {authTab === 'signin' && (
           <form className="flex flex-col gap-md" onSubmit={handleSignInSubmit} noValidate>
@@ -300,9 +366,18 @@ export function AuthDialog() {
             </div>
 
             <div className="flex flex-col gap-xs">
-              <label htmlFor="signin-password" className="font-label text-label-sm text-on-surface">
-                Password
-              </label>
+              <div className="flex items-center justify-between gap-sm">
+                <label htmlFor="signin-password" className="font-label text-label-sm text-on-surface">
+                  Password
+                </label>
+                <button
+                  type="button"
+                  onClick={handleForgotPassword}
+                  className="font-label text-label-sm text-accent-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text rounded-sm"
+                >
+                  Forgot password?
+                </button>
+              </div>
               <div className="relative flex items-center">
                 <input
                   id="signin-password"
