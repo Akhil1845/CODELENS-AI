@@ -6,10 +6,8 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from backend.app.database.session import get_db
-from backend.app.dependencies.auth import get_optional_current_user
-from backend.app.dependencies.services import get_project_service
+from backend.app.dependencies.auth import get_accessible_project, get_current_user
 from backend.app.models.entities import Conversation, User
-from backend.app.projects.service import ProjectService
 from backend.app.schemas.api import ChatAskRequest, ChatAskResponse
 from backend.app.services.orchestration_bridge import BackendModuleCoordinator
 
@@ -21,10 +19,11 @@ _coordinator = BackendModuleCoordinator()
 async def ask_project_chat(
     payload: ChatAskRequest,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_current_user),
-    project_service: ProjectService = Depends(get_project_service),
+    current_user: User = Depends(get_current_user),
 ) -> ChatAskResponse:
-    project = project_service.get_project(db, payload.project_id)
+    project = get_accessible_project(
+        db, payload.project_id, current_user, require_write=True
+    )
     result = await _coordinator.answer_project_question(
         db,
         project=project,
@@ -33,7 +32,7 @@ async def ask_project_chat(
         top_k=payload.top_k,
         provider=payload.provider,
         model=payload.model,
-        user_id=current_user.id if current_user else None,
+        user_id=current_user.id,
     )
     return ChatAskResponse(**result)
 
@@ -41,13 +40,16 @@ async def ask_project_chat(
 @router.get("/{project_id}/conversations", response_model=list[dict])
 def list_conversations(
     project_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    project_service: ProjectService = Depends(get_project_service),
 ) -> list[dict]:
-    project = project_service.get_project(db, project_id)
+    project = get_accessible_project(db, project_id, current_user)
     convos = (
         db.query(Conversation)
-        .filter(Conversation.project_id == project.id)
+        .filter(
+            Conversation.project_id == project.id,
+            (Conversation.user_id == current_user.id) | (Conversation.user_id.is_(None)),
+        )
         .order_by(Conversation.updated_at.desc())
         .all()
     )
@@ -56,7 +58,16 @@ def list_conversations(
             "id": c.id,
             "project_id": c.project_id,
             "title": c.title,
-            "messages": c.messages,
+            "messages": [
+                {
+                    "role": message.role,
+                    "content": message.content,
+                    "citations": message.citations,
+                    "created_at": message.created_at.isoformat(),
+                }
+                for message in c.chat_messages
+            ]
+            or c.messages,
             "updated_at": c.updated_at.isoformat(),
         }
         for c in convos

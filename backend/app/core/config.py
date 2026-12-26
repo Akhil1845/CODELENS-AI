@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -27,18 +27,32 @@ class Settings(BaseSettings):
     app_debug: bool = True
     api_v1_prefix: str = "/api/v1"
 
-    secret_key: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
+    secret_key: str = ""
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
+    google_oauth_client_id: str = ""
+    mail_enabled: bool = False
+    mail_host: str = ""
+    mail_port: int = Field(default=465, ge=1, le=65535)
+    mail_username: str = ""
+    mail_password: str = ""
+    mail_from: str = ""
+    mail_use_ssl: bool = True
+    mail_use_starttls: bool = False
+    mail_timeout_seconds: int = Field(default=10, ge=1, le=60)
+    password_reset_url: str = "http://localhost:5174/reset-password"  # noqa: S105
 
     cors_origins: list[str] = Field(
-        default_factory=lambda: ["http://localhost:5173", "http://localhost:3000"]
+        default_factory=lambda: [
+            "http://localhost:5173",
+            "http://localhost:5174",
+            "http://127.0.0.1:5174",
+            "http://localhost:3000",
+        ]
     )
 
     # Central PostgreSQL database (never duplicated per module)
-    database_url: str = (
-        "postgresql+psycopg://codelens:codelens_dev_password@localhost:5432/codelens"
-    )
+    database_url: str = "postgresql+psycopg://localhost:5432/codelens"
 
     # Redis & Celery
     redis_url: str = "redis://localhost:6379/0"
@@ -85,6 +99,15 @@ class Settings(BaseSettings):
     # GitHub integration (optional)
     github_token: str = ""
     github_api_url: str = "https://api.github.com"
+
+    @model_validator(mode="after")
+    def _validate_runtime_secrets(self) -> Settings:
+        if self.app_env.lower() in {"production", "prod"}:
+            if len(self.secret_key) < 32:
+                raise ValueError("SECRET_KEY must contain at least 32 characters in production.")
+        elif not self.secret_key:
+            self.secret_key = secrets.token_urlsafe(48)
+        return self
 
     @field_validator("cors_origins", mode="before")
     @classmethod

@@ -9,6 +9,10 @@ All HTTP endpoints are served by the central FastAPI backend (`backend/app/main.
 | `GET` | `/api/v1/health` | Observed platform health (API, DB, Redis, Vector Store) | — |
 | `POST` | `/api/v1/auth/register` | Register user + issue JWT | `RegisterRequest` |
 | `POST` | `/api/v1/auth/login` | Authenticate user + issue JWT | `LoginRequest` |
+| `GET` | `/api/v1/auth/google/config` | Return Google Web Client ID and one-time sign-in nonce | — |
+| `POST` | `/api/v1/auth/google` | Verify Google ID token and issue CodeLens JWT | `GoogleSignInRequest` |
+| `POST` | `/api/v1/auth/password/forgot` | Request a one-time email reset link without revealing account existence | `PasswordResetRequest` |
+| `POST` | `/api/v1/auth/password/reset` | Set a new password with a valid one-time reset token | `PasswordResetConfirmRequest` |
 | `GET` | `/api/v1/users/me` | Current authenticated user | Bearer JWT |
 | `GET` | `/api/v1/users` | List users (Admin/Owner only) | Bearer JWT |
 | `GET` | `/api/v1/projects` | List projects | — |
@@ -39,3 +43,9 @@ All HTTP endpoints are served by the central FastAPI backend (`backend/app/main.
 | `POST` | `/api/v1/deployment/prepare` | Approval-gated deploy plan | `DeploymentPrepareRequest` |
 | `POST` | `/api/v1/deployment/health` | Live HTTP probe against target URL | `DeploymentHealthRequest` |
 | `GET` | `/api/v1/reports/{project_id}` | List persisted analysis reports | — |
+
+Password reset tokens expire after 15 minutes and are accepted once. The forgot
+endpoint always returns HTTP 202 with the same generic message for known and
+unknown email addresses, and limits reset email requests to one per address per
+minute. The frontend must provide a `/reset-password` screen that reads the
+`token` query parameter and submits it to the reset endpoint.

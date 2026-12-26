@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
+from backend.app.core.config import get_settings
 from backend.app.database.session import get_db
-from backend.app.dependencies.auth import get_optional_current_user
+from backend.app.dependencies.auth import (
+    get_accessible_organization,
+    get_accessible_project,
+    get_current_user,
+    list_accessible_projects,
+)
 from backend.app.dependencies.services import get_import_manager, get_project_service
 from backend.app.models.entities import (
     AgentExecution,
@@ -20,35 +26,45 @@ from backend.app.repository.service import RepositoryImportManager
 from backend.app.schemas.api import (
     AggregateProjectReportResponse,
     CreateProjectRequest,
+    DeleteProjectRequest,
     ProjectFileResponse,
     ProjectResponse,
+    UpdateProjectRequest,
 )
+from shared.exceptions import SecurityBoundaryError
 
 router = APIRouter(prefix="/projects", tags=["Projects"])
 
 
 @router.get("", response_model=list[ProjectResponse])
 def list_projects(
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    project_service: ProjectService = Depends(get_project_service),
 ) -> list[ProjectResponse]:
-    return [ProjectResponse.model_validate(p) for p in project_service.list_projects(db)]
+    return [
+        ProjectResponse.model_validate(p)
+        for p in list_accessible_projects(db, current_user)
+    ]
 
 
 @router.post("", response_model=ProjectResponse, status_code=201)
 def create_project(
     payload: CreateProjectRequest,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_current_user),
+    current_user: User = Depends(get_current_user),
     project_service: ProjectService = Depends(get_project_service),
 ) -> ProjectResponse:
+    organization_id = payload.organization_id or current_user.organization_id
+    if organization_id:
+        get_accessible_organization(db, organization_id, current_user)
     project = project_service.create_project(
         db,
         name=payload.name,
         source_type=payload.source_type,
         description=payload.description,
         source_uri=payload.source_uri,
-        owner_id=current_user.id if current_user else None,
+        owner_id=current_user.id,
+        organization_id=organization_id,
     )
     return ProjectResponse.model_validate(project)
 
@@ -56,28 +72,84 @@ def create_project(
 @router.get("/{project_id}", response_model=ProjectResponse)
 def get_project(
     project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ProjectResponse:
+    project = get_accessible_project(db, project_id, current_user)
+    return ProjectResponse.model_validate(project)
+
+
+@router.patch("/{project_id}", response_model=ProjectResponse)
+def update_project(
+    project_id: str,
+    payload: UpdateProjectRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     project_service: ProjectService = Depends(get_project_service),
 ) -> ProjectResponse:
-    return ProjectResponse.model_validate(project_service.get_project(db, project_id))
+    project = get_accessible_project(db, project_id, current_user, require_write=True)
+    fields = payload.model_fields_set
+    updated = project_service.update_project(
+        db,
+        project,
+        name=payload.name,
+        description=payload.description,
+        source_uri=payload.source_uri,
+        actor_id=current_user.id,
+        update_description="description" in fields,
+        update_source_uri="source_uri" in fields,
+    )
+    return ProjectResponse.model_validate(updated)
+
+
+@router.delete("/{project_id}", response_model=dict)
+def delete_project(
+    project_id: str,
+    payload: DeleteProjectRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+) -> dict[str, bool | str]:
+    project = get_accessible_project(db, project_id, current_user, require_manage=True)
+    if payload.confirm_project_name != project.name:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Project name confirmation does not match.",
+        )
+    project_service.delete_project(db, project, actor_id=current_user.id)
+    return {"project_id": project_id, "deleted": True}
 
 
 @router.post("/{project_id}/upload", response_model=dict)
 async def upload_project_archive(
     project_id: str,
     file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    project_service: ProjectService = Depends(get_project_service),
     import_manager: RepositoryImportManager = Depends(get_import_manager),
 ) -> dict:
-    project = project_service.get_project(db, project_id)
-    content = await file.read()
-    synced_files = import_manager.import_zip_bytes(
-        db,
-        project=project,
-        filename=file.filename or "upload.zip",
-        content=content,
-    )
+    project = get_accessible_project(db, project_id, current_user, require_write=True)
+    filename = file.filename or "upload.zip"
+    target = import_manager.storage.get_upload_path(project.id, filename)
+    complete = False
+    size = 0
+    try:
+        with target.open("wb") as destination:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > get_settings().max_upload_bytes:
+                    raise SecurityBoundaryError(
+                        f"Upload exceeds maximum allowed size "
+                        f"({get_settings().max_upload_bytes} bytes)."
+                    )
+                destination.write(chunk)
+        synced_files = import_manager.import_zip_path(
+            db, project=project, archive_path=target
+        )
+        complete = True
+    finally:
+        if not complete and target.exists():
+            target.unlink()
     return {
         "project_id": project.id,
         "status": project.status,
@@ -89,10 +161,10 @@ async def upload_project_archive(
 @router.get("/{project_id}/files", response_model=list[ProjectFileResponse])
 def list_project_files(
     project_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    project_service: ProjectService = Depends(get_project_service),
 ) -> list[ProjectFileResponse]:
-    project = project_service.get_project(db, project_id)
+    project = get_accessible_project(db, project_id, current_user)
     files = (
         db.query(ProjectFile)
         .filter(ProjectFile.project_id == project.id)
@@ -105,10 +177,10 @@ def list_project_files(
 @router.get("/{project_id}/report", response_model=AggregateProjectReportResponse)
 def get_project_aggregate_report(
     project_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    project_service: ProjectService = Depends(get_project_service),
 ) -> AggregateProjectReportResponse:
-    project = project_service.get_project(db, project_id)
+    project = get_accessible_project(db, project_id, current_user)
     reports = (
         db.query(AnalysisReport)
         .filter(AnalysisReport.project_id == project.id)

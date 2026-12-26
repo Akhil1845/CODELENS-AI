@@ -13,7 +13,9 @@ from backend.app.api.v1.endpoints import (
     health,
     imports,
     intelligence,
+    jobs,
     knowledge,
+    organizations,
     projects,
     reports,
     security,
@@ -25,9 +27,11 @@ api_v1_router = APIRouter()
 api_v1_router.include_router(health.router)
 api_v1_router.include_router(auth.router)
 api_v1_router.include_router(users.router)
+api_v1_router.include_router(organizations.router)
 api_v1_router.include_router(imports.router)
 api_v1_router.include_router(projects.router)
 api_v1_router.include_router(intelligence.router)
+api_v1_router.include_router(jobs.router)
 api_v1_router.include_router(knowledge.router)
 api_v1_router.include_router(chat.router)
 api_v1_router.include_router(agents.router)
