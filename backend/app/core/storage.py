@@ -62,16 +62,45 @@ class FileStorageService:
                 raise SecurityBoundaryError(
                     f"Archive contains {len(infos)} entries, exceeding max limit {max_files}."
                 )
+            destinations: list[tuple[zipfile.ZipInfo, Path]] = []
+            seen_paths: set[Path] = set()
+            file_paths: set[Path] = set()
             for info in infos:
-                # Reject symlinks and zip-slip entries before writing anything
                 if (info.external_attr >> 16) & 0o170000 == 0o120000:
                     raise SecurityBoundaryError(
                         f"Archive entry '{info.filename}' is a symbolic link, which is forbidden."
                     )
+                if info.flag_bits & 0x1:
+                    raise SecurityBoundaryError("Encrypted ZIP entries are not supported.")
                 total_uncompressed += info.file_size
                 if total_uncompressed > self.max_upload_bytes * 2:
                     raise SecurityBoundaryError("Uncompressed archive exceeds safety limit.")
                 dest = safe_resolve_path(target_dir, info.filename)
+                normalized_dest = Path(str(dest).casefold())
+                if normalized_dest in seen_paths:
+                    raise SecurityBoundaryError(
+                        f"Archive contains duplicate destination '{info.filename}'."
+                    )
+                if any(parent in file_paths for parent in normalized_dest.parents):
+                    raise SecurityBoundaryError(
+                        f"Archive entry '{info.filename}' conflicts with a file path."
+                    )
+                if not info.is_dir():
+                    if any(existing.is_relative_to(normalized_dest) for existing in seen_paths):
+                        raise SecurityBoundaryError(
+                            f"Archive entry '{info.filename}' conflicts with a directory path."
+                        )
+                    file_paths.add(normalized_dest)
+                seen_paths.add(normalized_dest)
+                destinations.append((info, dest))
+
+            corrupted_entry = zf.testzip()
+            if corrupted_entry:
+                raise ValidationError(
+                    f"Archive entry '{corrupted_entry}' failed its integrity check."
+                )
+
+            for info, dest in destinations:
                 if info.is_dir():
                     dest.mkdir(parents=True, exist_ok=True)
                 else:
@@ -100,3 +129,11 @@ class FileStorageService:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(item, dest)
         return target_dir
+
+    def delete_project_files(self, project_id: str) -> None:
+        """Remove only the validated project's workspace and upload directory."""
+        pid = validate_project_id(project_id)
+        for folder in ("projects", "uploads", "reports"):
+            target = safe_resolve_path(self.root / folder, pid)
+            if target.exists():
+                shutil.rmtree(target)

@@ -51,6 +51,17 @@ def test_full_modular_monolith_pipeline(tmp_path: Path) -> None:
     )
 
     with TestClient(app) as client:
+        registered = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "integration-user@codelens.local",
+                "full_name": "Integration User",
+                "password": "IntegrationPassword123!",
+            },
+        )
+        assert registered.status_code == 201
+        headers = {"Authorization": f"Bearer {registered.json()['access_token']}"}
+
         imp = client.post(
             "/api/v1/projects/import",
             json={
@@ -59,25 +70,39 @@ def test_full_modular_monolith_pipeline(tmp_path: Path) -> None:
                 "source_uri": str(sample_repo),
                 "auto_index": True,
             },
+            headers=headers,
         )
         assert imp.status_code == 201
         project_id = imp.json()["project"]["id"]
         assert imp.json()["indexing"]["indexed_files"] >= 2
 
-        intel = client.post("/api/v1/intelligence/analyze", json={"project_id": project_id})
+        intel = client.post(
+            "/api/v1/intelligence/analyze",
+            json={"project_id": project_id},
+            headers=headers,
+        )
         assert intel.status_code == 200
         assert any(fw["name"] == "FastAPI" for fw in intel.json()["frameworks"])
 
-        code = client.post("/api/v1/code/analyze", json={"project_id": project_id})
+        code = client.post(
+            "/api/v1/code/analyze",
+            json={"project_id": project_id},
+            headers=headers,
+        )
         assert code.status_code == 200
         assert code.json()["files_analyzed"] == 1
 
-        sec = client.post("/api/v1/security/scan", json={"project_id": project_id})
+        sec = client.post(
+            "/api/v1/security/scan",
+            json={"project_id": project_id},
+            headers=headers,
+        )
         assert sec.status_code == 200
 
         chat = client.post(
             "/api/v1/chat/ask",
             json={"project_id": project_id, "question": "status_endpoint"},
+            headers=headers,
         )
         assert chat.status_code == 200
         assert len(chat.json()["citations"]) >= 1
@@ -89,15 +114,16 @@ def test_full_modular_monolith_pipeline(tmp_path: Path) -> None:
                 "instruction": "Analyze full project",
                 "agents": ["project_analysis", "code_analysis", "security", "devops"],
             },
+            headers=headers,
         )
         assert agents.status_code == 200
         assert "project_analysis" in agents.json()["agent_outputs"]
 
-        agg = client.get(f"/api/v1/projects/{project_id}/report")
+        agg = client.get(f"/api/v1/projects/{project_id}/report", headers=headers)
         assert agg.status_code == 200
         assert len(agg.json()["reports"]) >= 2
         assert len(agg.json()["agent_executions"]) == 1
 
         # Clean up test project vectors from shared Chroma persistence directory
-        del_resp = client.delete(f"/api/v1/knowledge/{project_id}")
+        del_resp = client.delete(f"/api/v1/knowledge/{project_id}", headers=headers)
         assert del_resp.status_code == 200

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from shared.enums import AgentStatus, EvidenceStatus, ProjectSourceType, UserRole
 from shared.schemas import (
@@ -26,12 +26,43 @@ class RegisterRequest(BaseModel):
     email: str = Field(min_length=3, max_length=255)
     full_name: str = Field(min_length=1, max_length=160)
     password: str = Field(min_length=8, max_length=128)
-    organization_name: str | None = None
+    organization_name: str | None = Field(default=None, max_length=160)
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_frontend_name(cls, values: Any) -> Any:
+        if isinstance(values, dict) and "name" in values and "full_name" not in values:
+            return {**values, "full_name": values["name"]}
+        return values
 
 
 class LoginRequest(BaseModel):
     email: str
     password: str
+
+
+class GoogleAuthConfigResponse(BaseModel):
+    enabled: bool
+    client_id: str | None = None
+    nonce: str | None = None
+
+
+class GoogleSignInRequest(BaseModel):
+    credential: str = Field(min_length=1, max_length=8192)
+    nonce: str = Field(min_length=16, max_length=256)
+
+
+class PasswordResetRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+
+
+class PasswordResetConfirmRequest(BaseModel):
+    token: str = Field(min_length=32, max_length=256)
+    new_password: str = Field(min_length=10, max_length=128)
+
+
+class PasswordResetResponse(BaseModel):
+    message: str
 
 
 class UserResponse(BaseModel):
@@ -57,6 +88,17 @@ class CreateProjectRequest(BaseModel):
     description: str | None = None
     source_type: ProjectSourceType = ProjectSourceType.LOCAL_DIRECTORY
     source_uri: str | None = None
+    organization_id: str | None = None
+
+
+class UpdateProjectRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    source_uri: str | None = Field(default=None, max_length=500)
+
+
+class DeleteProjectRequest(BaseModel):
+    confirm_project_name: str = Field(min_length=1, max_length=200)
 
 
 class ProjectImportRequest(BaseModel):
@@ -66,6 +108,7 @@ class ProjectImportRequest(BaseModel):
     description: str | None = None
     branch: str | None = None
     auto_index: bool = True
+    organization_id: str | None = None
 
 
 class ProjectResponse(BaseModel):
@@ -79,6 +122,7 @@ class ProjectResponse(BaseModel):
     workspace_path: str | None = None
     status: str
     owner_id: str | None = None
+    organization_id: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -204,16 +248,59 @@ class AggregateProjectReportResponse(BaseModel):
     agent_executions: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class CreateOrganizationRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+
+
+class OrganizationResponse(BaseModel):
+    id: str
+    name: str
+    slug: str
+    role: UserRole
+    created_at: datetime
+
+
+class AddOrganizationMemberRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    role: Literal["maintainer", "developer", "viewer"] = "developer"
+
+
+class OrganizationMemberResponse(BaseModel):
+    user_id: str
+    email: str
+    full_name: str
+    role: UserRole | str
+    created_at: datetime
+
+
+class BackgroundJobResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str | None
+    job_type: str
+    status: str
+    celery_task_id: str | None
+    result: dict[str, Any] | None
+    error_message: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
 __all__ = [
+    "AddOrganizationMemberRequest",
     "AgentRunRequest",
     "AgentRunResponse",
     "AggregateProjectReportResponse",
     "AuthResponse",
+    "BackgroundJobResponse",
     "ChatAskRequest",
     "ChatAskResponse",
     "CodeAnalysisReport",
     "CodeExecuteRequest",
     "CreateProjectRequest",
+    "CreateOrganizationRequest",
+    "DeleteProjectRequest",
     "DebugTraceRequest",
     "DebugTraceResponse",
     "DeploymentHealthRequest",
@@ -222,11 +309,15 @@ __all__ = [
     "ExecutionResult",
     "GitHubInspectRequest",
     "GitHubPreparePRRequest",
+    "GoogleAuthConfigResponse",
+    "GoogleSignInRequest",
     "HealthStatus",
     "IndexingSummary",
     "IntelligenceReport",
     "KnowledgeRetrieveRequest",
     "LoginRequest",
+    "OrganizationMemberResponse",
+    "OrganizationResponse",
     "ProjectFileResponse",
     "ProjectImportRequest",
     "ProjectImportResponse",
@@ -237,5 +328,6 @@ __all__ = [
     "SecurityScanReport",
     "TestGenerateRequest",
     "TestRunReport",
+    "UpdateProjectRequest",
     "UserResponse",
 ]
