@@ -660,3 +660,24 @@ async def test_custom_execute_metadata_builtin_deps_rag_partial_and_wall_clock()
     assert result["evaluation_summary"]["total_execution_time"] == result["total_execution_time"]
 
 
+async def test_rag_partial_without_indexed_files_stays_unindexed() -> None:
+    async def _rag_empty(agent_input: AgentInput) -> AgentOutput:
+        return AgentOutput(
+            agent_id="rag_discovery",
+            status=AgentStatus.PARTIALLY_COMPLETED,
+            project_id=agent_input.project_id,
+            errors=["parse failed"],
+            summary="No files indexed.",
+            artifacts={"indexing_summary": {"indexed_files": 0}},
+        )
+
+    registry = AgentRegistry()
+    registry.register(_StubAgent("rag_discovery", fn=_rag_empty))
+    orchestrator = CentralOrchestrator(registry=registry)
+    result = await orchestrator.execute(
+        project_id="proj_rag_zero",
+        project_path=None,
+        instruction="Test empty partial RAG",
+        requested_agents=["rag_discovery"],
+    )
+    assert result["rag_indexed"] is False
