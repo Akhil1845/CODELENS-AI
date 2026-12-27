@@ -55,10 +55,13 @@ export interface GeneratorTemplateDefinition {
 
 // TODO: Align user profile fields with the FastAPI auth response schema.
 export interface UserProfile {
+  id?: string;
   name: string;
   email: string;
   role?: string;
   organization?: string;
+  isActive?: boolean;
+  createdAt?: string;
 }
 
 export type AuthTabMode = 'signin' | 'create';

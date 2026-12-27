@@ -60,7 +60,7 @@ class PasswordResetRequest(BaseModel):
 
 class PasswordResetConfirmRequest(BaseModel):
     token: str = Field(min_length=32, max_length=256)
-    new_password: str = Field(min_length=10, max_length=128)
+    new_password: str = Field(min_length=6, max_length=128)
 
 
 class PasswordResetResponse(BaseModel):
@@ -77,6 +77,15 @@ class UserResponse(BaseModel):
     is_active: bool
     organization_id: str | None = None
     created_at: datetime
+
+
+class UpdateProfileRequest(BaseModel):
+    full_name: str = Field(min_length=1, max_length=160)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=6, max_length=128)
 
 
 class AuthResponse(BaseModel):

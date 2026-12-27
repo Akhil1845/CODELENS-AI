@@ -10,6 +10,7 @@ const navItems = [
   { label: 'Projects', to: '/projects' },
   { label: 'Generator', to: '/generator' },
   { label: 'Agents', to: '/agents' },
+  { label: 'Profile', to: '/profile' },
   { label: 'Settings', to: '/settings' },
 ];
 
@@ -18,6 +19,7 @@ const routeLabelMap: Record<string, string> = {
   '/projects': 'Projects',
   '/generator': 'Generator',
   '/agents': 'Agents',
+  '/profile': 'Profile',
   '/settings': 'Settings',
 };
 
@@ -157,6 +159,18 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                 aria-label="Account actions"
                 className="absolute bottom-full left-0 right-0 mb-xs bg-surface border border-border rounded shadow-sm py-xs z-30"
               >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    setMobileNavOpen(false);
+                    navigate('/profile');
+                  }}
+                  className="w-full h-8 px-sm text-left font-body text-body-sm text-on-surface hover:bg-surface-elevated focus-visible:outline-none focus-visible:bg-surface-elevated whitespace-nowrap"
+                >
+                  View profile
+                </button>
                 <button
                   type="button"
                   role="menuitem"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import smtplib
 import ssl
 from email.message import EmailMessage
+from email.utils import formataddr
 
 from backend.app.core.config import get_settings
 from shared.exceptions import ProviderUnavailableError
@@ -28,7 +29,11 @@ def send_password_reset_email(recipient: str, reset_url: str) -> None:
 
     message = EmailMessage()
     message["Subject"] = "Reset your CodeLens AI password"
-    message["From"] = settings.mail_from
+    message["From"] = (
+        settings.mail_from
+        if "<" in settings.mail_from
+        else formataddr(("CODELENS_AI", settings.mail_from))
+    )
     message["To"] = recipient
     message.set_content(
         "A password reset was requested for your CodeLens AI account.\n\n"

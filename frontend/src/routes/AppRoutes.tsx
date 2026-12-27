@@ -6,6 +6,7 @@ import { AgentsPage } from "@/pages/AgentsPage";
 import { DashboardPage } from "@/pages/DashboardPage";
 import { GeneratorPage } from "@/pages/GeneratorPage";
 import { LandingPage } from "@/pages/LandingPage";
+import { ProfilePage } from "@/pages/ProfilePage";
 import { ProjectsPage } from "@/pages/ProjectsPage";
 import { ResetPasswordPage } from "@/pages/ResetPasswordPage";
 import { SettingsPage } from "@/pages/SettingsPage";
@@ -40,6 +41,7 @@ export function AppRoutes() {
           <Route path="/projects/:projectId" element={<ProjectWorkspacePage />} />
           <Route path="/generator" element={<GeneratorPage />} />
           <Route path="/agents" element={<AgentsPage />} />
+          <Route path="/profile" element={<ProfilePage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Route>
       </Route>

@@ -192,9 +192,16 @@ export async function checkHealth(): Promise<HealthCheckResult> {
 
       services = STATIC_SERVICES.map((svc) => {
         if (components) {
+          const aliasMap: Record<string, string[]> = {
+            api: ['api'],
+            postgres: ['postgres', 'postgresql', 'database'],
+            redis: ['redis'],
+            chroma: ['chroma', 'chromadb', 'vector_store'],
+          };
+          const aliases = aliasMap[svc.id] ?? [svc.id, svc.name.toLowerCase()];
           const match = components.find((c) => {
             const name = typeof c.name === 'string' ? c.name.toLowerCase() : '';
-            return name === svc.id || name === svc.name.toLowerCase();
+            return aliases.includes(name);
           });
           if (match) {
             return {
@@ -268,6 +275,7 @@ function mapUserProfile(userObj: Record<string, unknown>, fallbackName = '', fal
         ? userObj.name
         : fallbackName || email;
   return {
+    id: typeof userObj.id === 'string' ? userObj.id : undefined,
     name: fullName,
     email,
     role: typeof userObj.role === 'string' ? userObj.role : undefined,
@@ -277,6 +285,8 @@ function mapUserProfile(userObj: Record<string, unknown>, fallbackName = '', fal
         : typeof userObj.organization_id === 'string'
           ? userObj.organization_id
           : undefined,
+    isActive: typeof userObj.is_active === 'boolean' ? userObj.is_active : undefined,
+    createdAt: typeof userObj.created_at === 'string' ? userObj.created_at : undefined,
   };
 }
 
@@ -385,6 +395,27 @@ export async function confirmPasswordReset(
   return requestJson<{ message: string }>('/auth/password/reset', {
     method: 'POST',
     body: JSON.stringify({ token, new_password: newPassword }),
+  });
+}
+
+export async function updateProfile(fullName: string): Promise<UserProfile> {
+  const data = await requestJson<Record<string, unknown>>('/users/me', {
+    method: 'PATCH',
+    body: JSON.stringify({ full_name: fullName }),
+  });
+  return mapUserProfile(data, fullName);
+}
+
+export async function changePassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<{ message: string }> {
+  return requestJson<{ message: string }>('/users/me/change-password', {
+    method: 'POST',
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
   });
 }
 

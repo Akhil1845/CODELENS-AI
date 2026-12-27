@@ -4,8 +4,6 @@ import { ApiError, confirmPasswordReset } from '@/stitch/services/api';
 import { useApp } from '@/stitch/context/AppContext';
 import { ServerUnreachable } from '@/stitch/components/ServerUnreachable';
 
-const PASSWORD_RULE_PATTERN = /^(?=.*[A-Za-z])(?=.*\d).{10,}$/;
-
 export function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -29,8 +27,8 @@ export function ResetPasswordPage() {
       setError('Reset token is missing from the URL. Please request a new password reset link.');
       return;
     }
-    if (!PASSWORD_RULE_PATTERN.test(newPassword)) {
-      setError('Password must be at least 10 characters with one letter and one number.');
+    if (newPassword.length < 6) {
+      setError('Password must be at least 6 characters.');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -117,7 +115,7 @@ export function ResetPasswordPage() {
                   autoComplete="new-password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="At least 10 characters"
+                  placeholder="At least 6 characters"
                   className="w-full h-8 pl-sm pr-14 rounded bg-surface border border-border font-body text-body-sm text-on-surface placeholder-on-surface-muted focus:border-accent-text focus:ring-1 focus:ring-accent-text"
                 />
                 <button
