@@ -515,3 +515,10 @@ async def test_langgraph_orchestrator_end_to_end(tmp_path: Path) -> None:
     assert result["agent_outputs"]["project_analysis"]["status"] == AgentStatus.COMPLETED.value
     assert result["agent_outputs"]["code_analysis"]["evaluation"]["contract_valid"] is True
     assert result["evaluation_summary"]["agents_executed"] == len(result["agent_outputs"])
+    # Read-only DevOps inspection must keep approval fields consistent.
+    assert result["approval_required"] is False
+    assert result["approval_status"] == ApprovalStatus.APPROVED.value
+    assert result["approval_gate"]["requires_approval"] is False
+    assert result["agent_outputs"]["devops"]["metadata"]["requires_approval"] is True
+
+
