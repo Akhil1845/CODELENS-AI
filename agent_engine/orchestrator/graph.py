@@ -518,8 +518,14 @@ class CentralOrchestrator:
             outputs[aid] = out
             errors.extend(out.get("errors", []))
             logs.extend(events)
-            if aid == "rag_discovery" and out.get("status") == AgentStatus.COMPLETED.value:
-                rag_indexed = True
+            if aid == "rag_discovery":
+                indexing_summary = out.get("artifacts", {}).get("indexing_summary") or {}
+                indexed_files = int(indexing_summary.get("indexed_files", 0) or 0)
+                if out.get("status") == AgentStatus.COMPLETED.value or (
+                    out.get("status") == AgentStatus.PARTIALLY_COMPLETED.value
+                    and indexed_files > 0
+                ):
+                    rag_indexed = True
 
         return {
             "agent_outputs": outputs,
