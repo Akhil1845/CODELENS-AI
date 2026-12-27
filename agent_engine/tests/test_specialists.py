@@ -21,7 +21,7 @@ from agent_engine.agents.rag_discovery.agent import RagDiscoveryAgent
 from agent_engine.agents.refactoring.agent import RefactoringAgent
 from agent_engine.agents.security.agent import SecurityAgent
 from agent_engine.agents.technology_detection.agent import TechnologyDetectionAgent
-from agent_engine.agents.testing.agent import TestingAgent
+from agent_engine.agents.testing.agent import TestingAgent as QaTestingAgent
 from agent_engine.model_router.router import ModelRouter
 from agent_engine.orchestrator.graph import CentralOrchestrator
 from agent_engine.providers.base import LLMProviderAdapter, build_error_response
@@ -42,8 +42,8 @@ from shared.schemas import (
     IntelligenceReport,
     RetrievalResponse,
     SecurityScanReport,
-    TestRunReport,
 )
+from shared.schemas import TestRunReport as QaTestRunReport
 
 
 class _RecordingProvider(LLMProviderAdapter):
@@ -214,7 +214,7 @@ async def test_security_testing_and_devops_agents_report_real_status(tmp_path: P
         scanners_unavailable={"bandit": "not installed"},
         status=EvidenceStatus.BLOCKED,
     )
-    sec_mock.run_tests.return_value = TestRunReport(
+    sec_mock.run_tests.return_value = QaTestRunReport(
         project_id="proj_spec_1",
         runner="docker",
         executed=False,
@@ -244,7 +244,7 @@ async def test_security_testing_and_devops_agents_report_real_status(tmp_path: P
     assert sec_out.errors
     assert sec_out.metadata["scanners_unavailable"] == {"bandit": "not installed"}
 
-    test_out = await TestingAgent(toolbox=toolbox).execute(
+    test_out = await QaTestingAgent(toolbox=toolbox).execute(
         _make_input(project_path=str(tmp_path), parameters={"target_file": "app.py"})
     )
     assert test_out.status == AgentStatus.BLOCKED
@@ -390,3 +390,22 @@ async def test_named_workflows_and_orchestrator_routing(tmp_path: Path) -> None:
     assert result["routing_reason"] == "named_workflow:security_audit"
     assert set(result["agent_outputs"].keys()) == {"project_analysis", "security"}
     assert result["status"] == AgentStatus.COMPLETED.value
+
+
+async def test_full_default_workflow_executes_all_twelve_agents(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text(
+        "def add(a: int, b: int) -> int:\n    return a + b\n",
+        encoding="utf-8",
+    )
+    orchestrator = CentralOrchestrator(registry=register_default_agents(AgentRegistry()))
+    result = await orchestrator.execute(
+        project_id="proj_full_wf",
+        project_path=str(tmp_path),
+        instruction="Run full analysis",
+        workflow_name="full_analysis",
+    )
+    expected = set(NAMED_WORKFLOWS["full_analysis"])
+    assert result["routing_reason"] == "named_workflow:full_analysis"
+    assert set(result["agent_outputs"].keys()) == expected
+    assert result["evaluation_summary"]["agents_executed"] == len(expected)
+    assert result["evaluation_summary"]["contract_invalid_count"] == 0
