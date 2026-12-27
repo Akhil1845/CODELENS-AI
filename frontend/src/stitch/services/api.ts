@@ -1,0 +1,717 @@
+import { STATIC_SERVICES } from '../constants/product';
+import {
+  AgentRuntimeItem,
+  AsyncHealthState,
+  BackgroundJobItem,
+  HealthStatus,
+  OrganizationItem,
+  OrganizationMemberItem,
+  ProjectItem,
+  ServiceHealthItem,
+  UserProfile,
+} from '../types';
+
+/**
+ * Single configurable API client for the FastAPI backend under /api/v1/*.
+ * Configure the base URL via VITE_API_BASE_URL (defaults to "/api/v1").
+ */
+export const API_BASE_URL =
+  (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') ||
+  '/api/v1';
+
+export const AUTH_TOKEN_KEY = 'codelens_token';
+
+export function getAuthToken(): string | null {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY) ?? sessionStorage.getItem(AUTH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string | null, persistent = true): void {
+  try {
+    if (!token) {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+      sessionStorage.removeItem(AUTH_TOKEN_KEY);
+      return;
+    }
+    if (persistent) {
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+      sessionStorage.removeItem(AUTH_TOKEN_KEY);
+    } else {
+      sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
+
+export type ApiErrorKind = 'unreachable' | 'unauthorized' | 'conflict' | 'http' | 'not_implemented';
+
+export class ApiError extends Error {
+  kind: ApiErrorKind;
+  status?: number;
+
+  constructor(message: string, kind: ApiErrorKind, status?: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const url = `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const token = getAuthToken();
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      credentials: 'include',
+      ...init,
+      headers,
+    });
+  } catch {
+    throw new ApiError("Can't reach server", 'unreachable');
+  }
+
+  const contentType = response.headers.get('content-type') || '';
+
+  let parsedBody: { detail?: unknown; message?: unknown } | null = null;
+  if (!response.ok && contentType.includes('application/json')) {
+    try {
+      parsedBody = (await response.json()) as { detail?: unknown; message?: unknown };
+    } catch {
+      parsedBody = null;
+    }
+  }
+
+  if (response.status >= 500) {
+    if (
+      response.status === 503 &&
+      parsedBody &&
+      typeof parsedBody.detail === 'string' &&
+      parsedBody.detail.trim()
+    ) {
+      throw new ApiError(parsedBody.detail, 'http', 503);
+    }
+    throw new ApiError("Can't reach server", 'unreachable', response.status);
+  }
+
+  if (!response.ok) {
+    let message = `Request failed (${response.status})`;
+    if (parsedBody) {
+      if (typeof parsedBody.detail === 'string') {
+        message = parsedBody.detail;
+      } else if (typeof parsedBody.message === 'string') {
+        message = parsedBody.message;
+      }
+    }
+
+    if (response.status === 401) {
+      throw new ApiError(message, 'unauthorized', 401);
+    }
+    if (response.status === 409) {
+      throw new ApiError(message, 'conflict', 409);
+    }
+    if (response.status === 404) {
+      throw new ApiError(message, 'not_implemented', 404);
+    }
+    throw new ApiError(message, 'http', response.status);
+  }
+
+  if (!contentType.includes('application/json')) {
+    // Prevents SPA fallback HTML (200 text/html) from being mistaken for a real API response.
+    throw new ApiError("Can't reach server", 'unreachable', response.status);
+  }
+
+  return (await response.json()) as T;
+}
+
+export interface HealthCheckResult {
+  state: AsyncHealthState;
+  services: ServiceHealthItem[];
+  error: string | null;
+}
+
+function normalizeHealthStatus(raw: unknown): HealthStatus {
+  if (typeof raw !== 'string') return 'Unknown';
+  const v = raw.toLowerCase();
+  if (v === 'healthy' || v === 'ok' || v === 'up' || v === 'connected') return 'Healthy';
+  if (v === 'degraded' || v === 'warning') return 'Degraded';
+  if (v === 'offline' || v === 'down' || v === 'error' || v === 'unhealthy' || v === 'unavailable') {
+    return 'Offline';
+  }
+  return 'Unknown';
+}
+
+/**
+ * Checks backend health via GET /api/v1/health.
+ * Supports FastAPI's `components` array as well as `services` maps/arrays.
+ */
+export async function checkHealth(): Promise<HealthCheckResult> {
+  try {
+    const data = await requestJson<unknown>('/health');
+
+    let services: ServiceHealthItem[] = STATIC_SERVICES.map((svc) => ({
+      id: svc.id,
+      name: svc.name,
+      status: 'Unknown',
+    }));
+
+    let state: AsyncHealthState = 'degraded';
+
+    if (Array.isArray(data)) {
+      services = data.map((entry, idx) => {
+        const item = entry as Record<string, unknown>;
+        return {
+          id: String(item.id ?? item.name ?? idx),
+          name: String(item.name ?? 'Unknown'),
+          endpoint: typeof item.endpoint === 'string' ? item.endpoint : undefined,
+          status: normalizeHealthStatus(item.status),
+          latencyMs: typeof item.latencyMs === 'number' ? item.latencyMs : undefined,
+          lastCheck: typeof item.lastCheck === 'string' ? item.lastCheck : undefined,
+        };
+      });
+    } else if (data && typeof data === 'object') {
+      const record = data as Record<string, unknown>;
+      const topStatus = normalizeHealthStatus(record.status);
+      const components = Array.isArray(record.components)
+        ? (record.components as Record<string, unknown>[])
+        : null;
+      const nestedServices =
+        record.services && typeof record.services === 'object'
+          ? (record.services as Record<string, unknown>)
+          : null;
+
+      services = STATIC_SERVICES.map((svc) => {
+        if (components) {
+          const aliasMap: Record<string, string[]> = {
+            api: ['api'],
+            postgres: ['postgres', 'postgresql', 'database'],
+            redis: ['redis'],
+            chromadb: ['chroma', 'chromadb', 'vector_store'],
+          };
+          const aliases = aliasMap[svc.id] ?? [svc.id, svc.name.toLowerCase()];
+          const match = components.find((c) => {
+            const name = typeof c.name === 'string' ? c.name.toLowerCase() : '';
+            return aliases.includes(name);
+          });
+          if (match) {
+            return {
+              id: svc.id,
+              name: svc.name,
+              status: normalizeHealthStatus(match.status),
+              lastCheck: typeof record.timestamp === 'string' ? record.timestamp : undefined,
+            };
+          }
+        }
+
+        const matchedKey = nestedServices
+          ? Object.keys(nestedServices).find(
+              (k) => k.toLowerCase() === svc.id || k.toLowerCase() === svc.name.toLowerCase()
+            )
+          : undefined;
+        if (nestedServices && matchedKey) {
+          const val = nestedServices[matchedKey];
+          if (typeof val === 'string') {
+            return { id: svc.id, name: svc.name, status: normalizeHealthStatus(val) };
+          }
+          if (val && typeof val === 'object') {
+            const detail = val as Record<string, unknown>;
+            return {
+              id: svc.id,
+              name: svc.name,
+              endpoint: typeof detail.endpoint === 'string' ? detail.endpoint : undefined,
+              status: normalizeHealthStatus(detail.status),
+              latencyMs: typeof detail.latencyMs === 'number' ? detail.latencyMs : undefined,
+              lastCheck: typeof detail.lastCheck === 'string' ? detail.lastCheck : undefined,
+            };
+          }
+        }
+        if (svc.id === 'api' && topStatus !== 'Unknown') {
+          return { id: svc.id, name: svc.name, status: topStatus };
+        }
+        return { id: svc.id, name: svc.name, status: 'Unknown' };
+      });
+    }
+
+    const statuses = services.map((s) => s.status);
+    if (statuses.length > 0 && statuses.every((s) => s === 'Healthy')) {
+      state = 'healthy';
+    } else if (statuses.some((s) => s === 'Healthy' || s === 'Degraded')) {
+      state = 'degraded';
+    } else {
+      state = 'degraded';
+    }
+
+    return { state, services, error: null };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Can't reach server";
+    return {
+      state: 'unreachable',
+      services: STATIC_SERVICES.map((svc) => ({
+        id: svc.id,
+        name: svc.name,
+        status: 'Unreachable',
+      })),
+      error: message,
+    };
+  }
+}
+
+function mapUserProfile(userObj: Record<string, unknown>, fallbackName = '', fallbackEmail = ''): UserProfile {
+  const email = typeof userObj.email === 'string' ? userObj.email : fallbackEmail;
+  const fullName =
+    typeof userObj.full_name === 'string' && userObj.full_name.trim()
+      ? userObj.full_name
+      : typeof userObj.name === 'string' && userObj.name.trim()
+        ? userObj.name
+        : fallbackName || email;
+  return {
+    id: typeof userObj.id === 'string' ? userObj.id : undefined,
+    name: fullName,
+    email,
+    role: typeof userObj.role === 'string' ? userObj.role : undefined,
+    organization:
+      typeof userObj.organization === 'string'
+        ? userObj.organization
+        : typeof userObj.organization_id === 'string'
+          ? userObj.organization_id
+          : undefined,
+    isActive: typeof userObj.is_active === 'boolean' ? userObj.is_active : undefined,
+    createdAt: typeof userObj.created_at === 'string' ? userObj.created_at : undefined,
+  };
+}
+
+export async function loginRequest(
+  email: string,
+  password: string,
+  rememberMe = false
+): Promise<UserProfile> {
+  const data = await requestJson<Record<string, unknown>>('/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password, remember_me: rememberMe }),
+  });
+  if (typeof data.access_token === 'string' && data.access_token) {
+    setAuthToken(data.access_token, rememberMe);
+  }
+  const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
+  return mapUserProfile(userObj, email, email);
+}
+
+export async function registerRequest(payload: {
+  name: string;
+  email: string;
+  password: string;
+  google_signup_token?: string;
+}): Promise<UserProfile> {
+  const data = await requestJson<Record<string, unknown>>('/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({
+      full_name: payload.name,
+      email: payload.email,
+      password: payload.password,
+      google_signup_token: payload.google_signup_token,
+    }),
+  });
+  if (typeof data.access_token === 'string' && data.access_token) {
+    setAuthToken(data.access_token);
+  }
+  const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
+  return mapUserProfile(userObj, payload.name, payload.email);
+}
+
+export async function fetchCurrentUser(): Promise<UserProfile | null> {
+  if (!getAuthToken()) {
+    return null;
+  }
+  try {
+    const data = await requestJson<Record<string, unknown>>('/users/me');
+    return mapUserProfile(data);
+  } catch (err) {
+    if (err instanceof ApiError && err.kind === 'unauthorized') {
+      setAuthToken(null);
+      return null;
+    }
+    throw err;
+  }
+}
+
+export interface GoogleAuthConfig {
+  enabled: boolean;
+  client_id?: string | null;
+  nonce?: string | null;
+}
+
+export async function getGoogleAuthConfig(): Promise<GoogleAuthConfig> {
+  return requestJson<GoogleAuthConfig>('/auth/google/config');
+}
+
+export type GoogleSignInResult =
+  | { status: 'authenticated'; user: UserProfile }
+  | { status: 'needs_registration'; signupToken: string; email: string; fullName: string };
+
+export async function googleSignInRequest(
+  credential: string,
+  nonce: string
+): Promise<GoogleSignInResult> {
+  const data = await requestJson<Record<string, unknown>>('/auth/google', {
+    method: 'POST',
+    body: JSON.stringify({ credential, nonce }),
+  });
+  if (data.needs_registration === true && typeof data.signup_token === 'string') {
+    return {
+      status: 'needs_registration',
+      signupToken: data.signup_token,
+      email: typeof data.email === 'string' ? data.email : '',
+      fullName: typeof data.full_name === 'string' ? data.full_name : '',
+    };
+  }
+  if (typeof data.access_token === 'string' && data.access_token) {
+    setAuthToken(data.access_token);
+  }
+  const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
+  return { status: 'authenticated', user: mapUserProfile(userObj) };
+}
+
+export async function requestPasswordReset(email: string): Promise<{ message: string }> {
+  return requestJson<{ message: string }>('/auth/password/forgot', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function confirmPasswordReset(
+  token: string,
+  newPassword: string
+): Promise<{ message: string }> {
+  return requestJson<{ message: string }>('/auth/password/reset', {
+    method: 'POST',
+    body: JSON.stringify({ token, new_password: newPassword }),
+  });
+}
+
+export async function updateProfile(fullName: string): Promise<UserProfile> {
+  const data = await requestJson<Record<string, unknown>>('/users/me', {
+    method: 'PATCH',
+    body: JSON.stringify({ full_name: fullName }),
+  });
+  return mapUserProfile(data, fullName);
+}
+
+export async function changePassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<{ message: string }> {
+  return requestJson<{ message: string }>('/users/me/change-password', {
+    method: 'POST',
+    body: JSON.stringify({
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+  });
+}
+
+export async function logoutRequest(): Promise<void> {
+  const token = getAuthToken();
+  if (token) {
+    try {
+      await fetch(`${API_BASE_URL}/auth/logout`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch {
+      // Clear local session even if backend is unreachable
+    }
+  }
+  setAuthToken(null);
+}
+
+function normalizeProjectStatus(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const v = raw.toLowerCase();
+  if (v === 'ready' || v === 'indexed' || v === 'completed' || v === 'runtime verified') {
+    return 'Runtime verified';
+  }
+  if (v === 'created' || v === 'imported' || v === 'source confirmed') {
+    return 'Source confirmed';
+  }
+  if (v === 'warning' || v === 'degraded' || v === 'scan warning') {
+    return 'Scan warning';
+  }
+  if (v === 'error' || v === 'failed') {
+    return 'Failed';
+  }
+  return raw;
+}
+
+function mapProjectItem(item: Record<string, unknown>, fallbackIdx = 0): ProjectItem {
+  const sourceUri = typeof item.source_uri === 'string' ? item.source_uri : undefined;
+  const sourceType = typeof item.source_type === 'string' ? item.source_type : undefined;
+  const source =
+    typeof item.source === 'string'
+      ? item.source
+      : sourceUri || sourceType;
+  const lastScan =
+    typeof item.lastScan === 'string'
+      ? item.lastScan
+      : typeof item.updated_at === 'string'
+        ? new Date(item.updated_at).toLocaleString()
+        : undefined;
+
+  return {
+    id: String(item.id ?? fallbackIdx),
+    name: typeof item.name === 'string' ? item.name : '',
+    source,
+    files: typeof item.files === 'number' ? item.files : undefined,
+    status: normalizeProjectStatus(item.status),
+    lastScan,
+    language: typeof item.language === 'string' ? item.language : undefined,
+    branch: typeof item.branch === 'string' ? item.branch : undefined,
+  };
+}
+
+export async function fetchProjects(): Promise<ProjectItem[]> {
+  const data = await requestJson<unknown>('/projects');
+  if (!Array.isArray(data)) {
+    return [];
+  }
+  return data
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => mapProjectItem(item, idx));
+}
+
+export async function createProject(input: {
+  name: string;
+  source: string;
+  language?: string;
+  sourceType?: 'github_url' | 'local_directory' | 'zip_upload';
+  branch?: string;
+  zipFile?: File;
+}): Promise<ProjectItem> {
+  if (input.sourceType === 'zip_upload' && input.zipFile) {
+    const created = await requestJson<Record<string, unknown>>('/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: input.name,
+        source_type: 'zip_upload',
+        source_uri: input.zipFile.name,
+        description: input.language ? `Language: ${input.language}` : undefined,
+      }),
+    });
+    const projectId = String(created.id ?? '');
+    const formData = new FormData();
+    formData.append('file', input.zipFile);
+    const token = getAuthToken();
+    const uploadHeaders = new Headers();
+    if (token) {
+      uploadHeaders.set('Authorization', `Bearer ${token}`);
+    }
+    const uploadResp = await fetch(
+      `${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/upload`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: uploadHeaders,
+        body: formData,
+      }
+    );
+    if (!uploadResp.ok) {
+      throw new ApiError(`ZIP upload failed (${uploadResp.status})`, 'http', uploadResp.status);
+    }
+    return {
+      ...mapProjectItem(created),
+      language: input.language,
+    };
+  }
+
+  const trimmedSource = input.source.trim();
+  const isUrl = /^https?:\/\//i.test(trimmedSource);
+  const resolvedType = input.sourceType ?? (isUrl ? 'github_url' : 'local_directory');
+  const item = await requestJson<Record<string, unknown>>('/projects', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: input.name,
+      source_type: resolvedType,
+      source_uri: trimmedSource,
+      description: input.language ? `Language: ${input.language}` : undefined,
+    }),
+  });
+  return {
+    ...mapProjectItem(item),
+    branch: input.branch,
+    language: input.language,
+  };
+}
+
+export async function fetchOrganizations(): Promise<OrganizationItem[]> {
+  const data = await requestJson<unknown>('/organizations/me');
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      id: String(item.id ?? ''),
+      name: typeof item.name === 'string' ? item.name : '',
+      slug: typeof item.slug === 'string' ? item.slug : '',
+      role: typeof item.role === 'string' ? item.role : 'developer',
+      createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+    }));
+}
+
+export async function createOrganization(name: string): Promise<OrganizationItem> {
+  const item = await requestJson<Record<string, unknown>>('/organizations', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  });
+  return {
+    id: String(item.id ?? ''),
+    name: typeof item.name === 'string' ? item.name : name,
+    slug: typeof item.slug === 'string' ? item.slug : '',
+    role: typeof item.role === 'string' ? item.role : 'owner',
+    createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+  };
+}
+
+export async function fetchOrganizationMembers(
+  organizationId: string
+): Promise<OrganizationMemberItem[]> {
+  const data = await requestJson<unknown>(
+    `/organizations/${encodeURIComponent(organizationId)}/members`
+  );
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      userId: String(item.user_id ?? ''),
+      email: typeof item.email === 'string' ? item.email : '',
+      fullName: typeof item.full_name === 'string' ? item.full_name : '',
+      role: typeof item.role === 'string' ? item.role : 'developer',
+      createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+    }));
+}
+
+export async function addOrganizationMember(
+  organizationId: string,
+  email: string,
+  role: string
+): Promise<OrganizationMemberItem> {
+  const item = await requestJson<Record<string, unknown>>(
+    `/organizations/${encodeURIComponent(organizationId)}/members`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ email, role }),
+    }
+  );
+  return {
+    userId: String(item.user_id ?? ''),
+    email: typeof item.email === 'string' ? item.email : email,
+    fullName: typeof item.full_name === 'string' ? item.full_name : email,
+    role: typeof item.role === 'string' ? item.role : role,
+    createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+  };
+}
+
+function mapBackgroundJob(item: Record<string, unknown>): BackgroundJobItem {
+  return {
+    id: String(item.id ?? ''),
+    projectId: typeof item.project_id === 'string' ? item.project_id : undefined,
+    jobType: typeof item.job_type === 'string' ? item.job_type : 'job',
+    status: typeof item.status === 'string' ? item.status : 'queued',
+    celeryTaskId: typeof item.celery_task_id === 'string' ? item.celery_task_id : undefined,
+    errorMessage: typeof item.error_message === 'string' ? item.error_message : undefined,
+    createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+    updatedAt: typeof item.updated_at === 'string' ? item.updated_at : undefined,
+  };
+}
+
+export async function enqueueProjectIndex(projectId: string): Promise<BackgroundJobItem> {
+  const data = await requestJson<Record<string, unknown>>('/jobs/index', {
+    method: 'POST',
+    body: JSON.stringify({ project_id: projectId }),
+  });
+  return mapBackgroundJob(data);
+}
+
+export async function enqueueProjectWorkflow(
+  projectId: string,
+  instruction = 'Run full LangGraph multi-agent project analysis'
+): Promise<BackgroundJobItem> {
+  const data = await requestJson<Record<string, unknown>>('/jobs/workflow', {
+    method: 'POST',
+    body: JSON.stringify({ project_id: projectId, instruction }),
+  });
+  return mapBackgroundJob(data);
+}
+
+export async function fetchBackgroundJob(jobId: string): Promise<BackgroundJobItem> {
+  const data = await requestJson<Record<string, unknown>>(
+    `/jobs/${encodeURIComponent(jobId)}`
+  );
+  return mapBackgroundJob(data);
+}
+
+export async function fetchAgents(): Promise<AgentRuntimeItem[]> {
+  const data = await requestJson<unknown>('/agents/registry');
+  if (!Array.isArray(data)) {
+    return [];
+  }
+  return data
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      id: String(item.agent_id ?? item.id ?? ''),
+      name: typeof item.name === 'string' ? item.name : undefined,
+      description: typeof item.description === 'string' ? item.description : undefined,
+      scope: typeof item.owner_module === 'string' ? item.owner_module : undefined,
+      status: typeof item.status === 'string' ? item.status : 'Idle',
+      runs: typeof item.runs === 'number' ? item.runs : undefined,
+      lastRun: typeof item.lastRun === 'string' ? item.lastRun : undefined,
+    }));
+}
+
+export async function triggerAgentRun(
+  agentId: string,
+  projectId?: string
+): Promise<AgentRuntimeItem | null> {
+  if (!projectId) {
+    throw new ApiError('Import or select a project before running an agent.', 'http', 400);
+  }
+  const data = await requestJson<Record<string, unknown>>('/agents/run', {
+    method: 'POST',
+    body: JSON.stringify({
+      project_id: projectId,
+      instruction: `Run ${agentId} agent`,
+      agents: [agentId],
+    }),
+  });
+  if (!data || typeof data !== 'object') return null;
+  return {
+    id: agentId,
+    status: typeof data.status === 'string' ? data.status : 'Active',
+    lastRun: new Date().toLocaleTimeString(),
+  };
+}
+
+export async function generateArtifact(input: {
+  projectId: string;
+  templateId: string;
+}): Promise<{ filename?: string; content: string }> {
+  const data = await requestJson<Record<string, unknown>>('/generator', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  return {
+    filename: typeof data.filename === 'string' ? data.filename : undefined,
+    content: typeof data.content === 'string' ? data.content : '',
+  };
+}

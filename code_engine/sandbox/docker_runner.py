@@ -6,12 +6,69 @@ import shutil
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from backend.app.core.config import get_settings
 from shared.enums import EvidenceStatus
 from shared.schemas import ExecutionRequest, ExecutionResult
 from shared.utilities import safe_resolve_path
+
+
+@dataclass(frozen=True)
+class LanguageAdapter:
+    """Extensible Docker execution adapter for a supported language."""
+
+    default_filename: str
+    image_override: str | None
+    build_cmd: tuple[str, ...]
+    needs_tmpfs: bool = False
+
+
+LANGUAGE_ADAPTERS: dict[str, LanguageAdapter] = {
+    "python": LanguageAdapter(
+        default_filename="_sandbox_entry.py",
+        image_override=None,
+        build_cmd=("python", "{target}"),
+        needs_tmpfs=False,
+    ),
+    "javascript": LanguageAdapter(
+        default_filename="_sandbox_entry.js",
+        image_override="node:20-alpine",
+        build_cmd=("node", "{target}"),
+        needs_tmpfs=False,
+    ),
+    "node": LanguageAdapter(
+        default_filename="_sandbox_entry.js",
+        image_override="node:20-alpine",
+        build_cmd=("node", "{target}"),
+        needs_tmpfs=False,
+    ),
+    "java": LanguageAdapter(
+        default_filename="Main.java",
+        image_override="eclipse-temurin:21-jdk-alpine",
+        build_cmd=("sh", "-c", "javac -d /tmp {target} && java -cp /tmp Main"),
+        needs_tmpfs=True,
+    ),
+    "c": LanguageAdapter(
+        default_filename="_sandbox_entry.c",
+        image_override="gcc:14-bookworm",
+        build_cmd=("sh", "-c", "gcc {target} -O2 -o /tmp/a.out && /tmp/a.out"),
+        needs_tmpfs=True,
+    ),
+    "cpp": LanguageAdapter(
+        default_filename="_sandbox_entry.cpp",
+        image_override="gcc:14-bookworm",
+        build_cmd=("sh", "-c", "g++ {target} -std=c++17 -O2 -o /tmp/a.out && /tmp/a.out"),
+        needs_tmpfs=True,
+    ),
+    "c++": LanguageAdapter(
+        default_filename="_sandbox_entry.cpp",
+        image_override="gcc:14-bookworm",
+        build_cmd=("sh", "-c", "g++ {target} -std=c++17 -O2 -o /tmp/a.out && /tmp/a.out"),
+        needs_tmpfs=True,
+    ),
+}
 
 
 class DockerSandboxRunner:
@@ -48,13 +105,18 @@ class DockerSandboxRunner:
                 error_message="Sandbox execution is disabled by configuration.",
             )
 
-        if request.language.lower() != "python":
+        lang_key = request.language.strip().lower()
+        adapter = LANGUAGE_ADAPTERS.get(lang_key)
+        if not adapter:
             return ExecutionResult(
                 project_id=request.project_id,
                 executed=False,
                 status=EvidenceStatus.NOT_IMPLEMENTED,
                 sandbox_backend="docker",
-                error_message=f"Sandbox currently implements Python execution; '{request.language}' is not implemented.",
+                error_message=(
+                    f"Unsupported sandbox language '{request.language}'. "
+                    f"Supported: {', '.join(sorted(LANGUAGE_ADAPTERS))}."
+                ),
             )
 
         docker_ok, docker_msg = self.is_docker_available()
@@ -73,9 +135,9 @@ class DockerSandboxRunner:
         with tempfile.TemporaryDirectory(prefix="codelens_sbx_") as tmpdir:
             mount_dir = Path(tmpdir)
             if request.code is not None:
-                script_file = mount_dir / "_sandbox_entry.py"
+                script_file = mount_dir / adapter.default_filename
                 script_file.write_text(request.code, encoding="utf-8")
-                container_target = "/workspace/_sandbox_entry.py"
+                container_target = f"/workspace/{adapter.default_filename}"
                 host_mount = str(mount_dir)
             elif request.entrypoint and project_path:
                 safe_entry = safe_resolve_path(project_path, request.entrypoint)
@@ -111,19 +173,14 @@ class DockerSandboxRunner:
                 f"--cpus={settings.sandbox_cpu_limit}",
                 "--pids-limit=64",
             ]
+            if adapter.needs_tmpfs:
+                cmd.extend(["--tmpfs", "/tmp:rw,noexec,nosuid,size=64m"])  # noqa: S108
             if request.network_disabled and settings.sandbox_network_disabled:
                 cmd.append("--network=none")
-            cmd.extend(
-                [
-                    "-v",
-                    f"{host_mount}:/workspace:ro",
-                    "-w",
-                    "/workspace",
-                    settings.sandbox_docker_image,
-                    "python",
-                    container_target,
-                ]
-            )
+
+            image = adapter.image_override or settings.sandbox_docker_image
+            exec_args = [part.format(target=container_target) for part in adapter.build_cmd]
+            cmd.extend(["-v", f"{host_mount}:/workspace:ro", "-w", "/workspace", image, *exec_args])
 
             try:
                 proc = subprocess.run(  # noqa: S603

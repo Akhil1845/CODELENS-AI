@@ -41,14 +41,16 @@ def create_access_token(
     *,
     role: UserRole = UserRole.DEVELOPER,
     extra_claims: dict[str, Any] | None = None,
+    expires_delta: timedelta | None = None,
 ) -> str:
     """Create a signed JWT access token."""
     settings = get_settings()
     now = datetime.now(UTC)
-    exp = now + timedelta(minutes=settings.access_token_expire_minutes)
+    exp = now + (expires_delta or timedelta(minutes=settings.access_token_expire_minutes))
     payload: dict[str, Any] = {
         "sub": subject,
         "role": role.value,
+        "jti": secrets.token_urlsafe(16),
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
     }

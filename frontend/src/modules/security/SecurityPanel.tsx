@@ -2,39 +2,72 @@ import { useMutation } from "@tanstack/react-query";
 import { EvidenceBadge } from "@/components/EvidenceBadge";
 import { codelensApi } from "@/services/api";
 
+interface SbomComponent {
+  name: string;
+  version: string;
+  ecosystem: string;
+  source_file: string;
+}
+
 export function SecurityPanel({ projectId }: { projectId: string }) {
   const mutation = useMutation({
     mutationFn: () => codelensApi.scanSecurity(projectId),
   });
+  const sbomMutation = useMutation({
+    mutationFn: () => codelensApi.generateSbom(projectId),
+  });
+
   const report = mutation.data;
+  const sbom = sbomMutation.data as
+    | {
+        bomFormat: string;
+        specVersion: string;
+        component_count: number;
+        manifests_scanned: string[];
+        components: SbomComponent[];
+      }
+    | undefined;
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-base font-semibold">Security &amp; Vulnerability Scan</h3>
-          <p className="text-xs text-slate-400">
-            Runs secret scanning, OWASP checks, Bandit, Semgrep, and Trivy when available.
+          <h3 className="font-title text-title-md text-on-surface">
+            Security &amp; Vulnerability Scan
+          </h3>
+          <p className="font-body text-body-sm text-on-surface-muted">
+            Runs secret scanning, OWASP checks, STRIDE threat modeling, Bandit, Semgrep, Trivy, and CycloneDX SBOM generation.
           </p>
         </div>
-        <button
-          onClick={() => mutation.mutate()}
-          disabled={mutation.isPending}
-          className="rounded-lg bg-brand-500 hover:bg-brand-600 disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-slate-950"
-        >
-          {mutation.isPending ? "Scanning..." : "Run Security Scan"}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => sbomMutation.mutate()}
+            disabled={sbomMutation.isPending}
+            className="h-8 px-3 rounded border border-border-strong bg-surface hover:bg-surface-elevated disabled:opacity-50 font-label text-label-sm text-on-surface"
+          >
+            {sbomMutation.isPending ? "Generating SBOM..." : "Generate SBOM"}
+          </button>
+          <button
+            type="button"
+            onClick={() => mutation.mutate()}
+            disabled={mutation.isPending}
+            className="h-8 px-3 rounded bg-accent hover:bg-accent-hover disabled:opacity-50 font-label text-label-sm text-on-accent"
+          >
+            {mutation.isPending ? "Scanning..." : "Run Security Scan"}
+          </button>
+        </div>
       </div>
 
       {report && (
         <div className="space-y-3 text-xs">
           <div className="flex flex-wrap gap-2">
-            <span className="text-slate-300">
-              Executed: {report.scanners_executed.join(", ") || "none"}
+            <span className="text-on-surface-muted">
+              Executed: <strong className="text-on-surface">{report.scanners_executed.join(", ") || "none"}</strong>
             </span>
           </div>
           {Object.keys(report.scanners_unavailable).length > 0 && (
-            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-amber-200">
+            <div className="rounded border border-border bg-canvas p-2.5 text-status-warning-text">
               Unavailable tools:{" "}
               {Object.entries(report.scanners_unavailable)
                 .map(([k, v]) => `${k} (${v})`)
@@ -43,15 +76,56 @@ export function SecurityPanel({ projectId }: { projectId: string }) {
           )}
           <div className="space-y-2">
             {report.findings.map((f) => (
-              <div key={f.id} className="rounded-lg border border-slate-800 bg-surface-950 p-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-medium text-slate-100">{f.title}</span>
+              <div key={f.id} className="rounded border border-border bg-canvas p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-label text-label-sm text-on-surface">{f.title}</span>
                   <EvidenceBadge status={f.evidence_status} />
                 </div>
-                <p className="text-slate-400 mt-1">{f.description}</p>
+                <p className="font-body text-body-sm text-on-surface-muted mt-1">{f.description}</p>
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {sbom && (
+        <div className="space-y-2 pt-3 border-t border-border">
+          <div className="flex items-center justify-between">
+            <h4 className="font-title text-title-md text-on-surface">
+              SBOM ({sbom.bomFormat} {sbom.specVersion})
+            </h4>
+            <span className="font-mono text-mono-sm text-on-surface-muted">
+              {sbom.component_count} components from {sbom.manifests_scanned.length} manifests
+            </span>
+          </div>
+          {sbom.components.length > 0 ? (
+            <div className="border border-border rounded overflow-x-auto max-h-64">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="h-8 border-b border-border bg-canvas text-on-surface-muted">
+                    <th className="px-3 font-medium">Package</th>
+                    <th className="px-3 font-medium">Version</th>
+                    <th className="px-3 font-medium">Ecosystem</th>
+                    <th className="px-3 font-medium">Manifest</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {sbom.components.slice(0, 100).map((c, idx) => (
+                    <tr key={`${c.name}-${idx}`} className="h-8">
+                      <td className="px-3 font-mono text-on-surface">{c.name}</td>
+                      <td className="px-3 font-mono text-on-surface-muted">{c.version}</td>
+                      <td className="px-3 text-on-surface-muted">{c.ecosystem}</td>
+                      <td className="px-3 font-mono text-on-surface-muted">{c.source_file}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="font-body text-body-sm text-on-surface-muted">
+              No dependency manifests found in workspace.
+            </p>
+          )}
         </div>
       )}
     </div>

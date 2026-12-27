@@ -6,8 +6,8 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from backend.app.database.session import get_db
-from backend.app.dependencies.services import get_project_service
-from backend.app.projects.service import ProjectService
+from backend.app.dependencies.auth import get_accessible_project, get_current_user
+from backend.app.models.entities import User
 from backend.app.schemas.api import (
     IndexingSummary,
     KnowledgeRetrieveRequest,
@@ -27,10 +27,12 @@ _coordinator = BackendModuleCoordinator()
 @router.post("/ingest", response_model=IndexingSummary)
 def ingest_project_knowledge(
     payload: ProjectScopedRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    project_service: ProjectService = Depends(get_project_service),
 ) -> IndexingSummary:
-    project = project_service.get_project(db, payload.project_id)
+    project = get_accessible_project(
+        db, payload.project_id, current_user, require_write=True
+    )
     workspace = resolve_project_workspace(project)
     summary, docs_meta = get_knowledge_service().ingest_project_with_metadata(
         project.id, workspace
@@ -42,10 +44,10 @@ def ingest_project_knowledge(
 @router.post("/retrieve", response_model=RetrievalResponse)
 def retrieve_project_knowledge(
     payload: KnowledgeRetrieveRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    project_service: ProjectService = Depends(get_project_service),
 ) -> RetrievalResponse:
-    project = project_service.get_project(db, payload.project_id)
+    project = get_accessible_project(db, payload.project_id, current_user)
     return get_knowledge_service().retrieve_context(
         project.id,
         payload.query,
@@ -58,10 +60,10 @@ def retrieve_project_knowledge(
 @router.post("/{project_id}/reindex", response_model=IndexingSummary)
 def reindex_project_knowledge(
     project_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    project_service: ProjectService = Depends(get_project_service),
 ) -> IndexingSummary:
-    project = project_service.get_project(db, project_id)
+    project = get_accessible_project(db, project_id, current_user, require_write=True)
     workspace = resolve_project_workspace(project)
     summary, docs_meta = get_knowledge_service().reindex_project_with_metadata(
         project.id, workspace
@@ -73,9 +75,9 @@ def reindex_project_knowledge(
 @router.delete("/{project_id}", response_model=dict)
 def delete_project_knowledge(
     project_id: str,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    project_service: ProjectService = Depends(get_project_service),
 ) -> dict:
-    project = project_service.get_project(db, project_id)
+    project = get_accessible_project(db, project_id, current_user, require_write=True)
     deleted = get_knowledge_service().delete_project_index(project.id)
     return {"project_id": project.id, "deleted_chunks": deleted}

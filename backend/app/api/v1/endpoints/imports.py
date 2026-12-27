@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from backend.app.database.session import get_db
-from backend.app.dependencies.auth import get_optional_current_user
+from backend.app.dependencies.auth import get_accessible_organization, get_current_user
 from backend.app.dependencies.services import get_import_manager
 from backend.app.models.entities import User
 from backend.app.repository.service import RepositoryImportManager
@@ -21,9 +21,12 @@ _coordinator = BackendModuleCoordinator()
 def import_project(
     payload: ProjectImportRequest,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_current_user),
+    current_user: User = Depends(get_current_user),
     import_manager: RepositoryImportManager = Depends(get_import_manager),
 ) -> ProjectImportResponse:
+    organization_id = payload.organization_id or current_user.organization_id
+    if organization_id:
+        get_accessible_organization(db, organization_id, current_user)
     project, details = import_manager.import_project(
         db,
         name=payload.name,
@@ -32,6 +35,7 @@ def import_project(
         description=payload.description,
         branch=payload.branch,
         owner_id=current_user.id if current_user else None,
+        organization_id=organization_id,
     )
     indexing = None
     if payload.auto_index and project.workspace_path and details.get("synced_files", 0):

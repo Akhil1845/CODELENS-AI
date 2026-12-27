@@ -2,6 +2,34 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --cl-surface: #ffffff;
+  --cl-canvas: #f4f8fc;
+  --cl-sidebar: #ffffff;
+  --cl-surface-elevated: #f0f7fd;
+  --cl-code: #f8fafc;
+  --cl-border: #e2ecf5;
+  --cl-border-strong: #cbd5e1;
+  --cl-on-surface: #1e293b;
+  --cl-on-surface-muted: #5e6e84;
+  --cl-accent-soft: #e0f2fe;
+  --cl-accent-text: #0369a1;
+}
+
+.dark {
+  --cl-surface: #0f172a;
+  --cl-canvas: #070b14;
+  --cl-sidebar: #0d1322;
+  --cl-surface-elevated: #1e293b;
+  --cl-code: #0b1120;
+  --cl-border: #1e293b;
+  --cl-border-strong: #334155;
+  --cl-on-surface: #f1f5f9;
+  --cl-on-surface-muted: #94a3b8;
+  --cl-accent-soft: #0c4a6e;
+  --cl-accent-text: #38bdf8;
+}
+
 @layer base {
   body {
     font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
