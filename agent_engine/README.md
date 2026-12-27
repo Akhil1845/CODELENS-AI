@@ -111,9 +111,16 @@ Sensitive actions (`action_type` in `SENSITIVE_ACTION_TYPES`, `environment="prod
 
 ### Statuses & Outputs
 - Per-agent `AgentOutput.status` and workflow `status`: `pending`, `running`, `completed`, `partially_completed`, `failed`, `cancelled`, `blocked`.
-- `agent_outputs` contains only agents that actually executed, each enriched with `evaluation` (`contract_valid`, `finding_count`, `evidence_count`, `error_count`, `issues`, `warnings`).
-- `evaluation_summary` aggregates status counts, retries, timeouts, findings, evidence, errors, and total execution time.
+- `agent_outputs` contains only agents that actually executed, each enriched with `evaluation` (`contract_valid`, `finding_count`, `evidence_count`, `error_count`, `issues`, `warnings`) and guaranteed `metadata["task_id"]`, `metadata["correlation_id"]`, and `metadata["owner_module"]`.
+- `evaluation_summary` aggregates status counts, retries, timeouts, findings, evidence, errors, and **wall-clock** `total_execution_time`.
+- `rag_indexed` is set `True` when `rag_discovery` completes or finishes `partially_completed` with `indexing_summary.indexed_files > 0`.
+- Read-only `devops` runs keep workflow `approval_required=False`, `approval_status="approved"`, and `approval_gate.requires_approval=False`, while the DevOps proposal artifact/metadata still marks `requires_approval=True` before any deployment executes.
 - `execution_logs` records structured JSON `ExecutionEvent` entries emitted to logger `codelens.agent_engine`.
+
+### Backend Integration & Resumable Workflows
+- Use `agent_engine.integration.serialize_workflow_response(result)` for a JSON-safe response envelope (including `interrupted` / `interrupt_payload`).
+- Use `agent_engine.checkpoints.factory.create_resumable_orchestrator()` for opt-in in-memory `interrupt()` / `resume_approval()` flows.
+- See [INTEGRATION_REQUESTS.md](INTEGRATION_REQUESTS.md) for pending `shared/` and `backend/` coordination items.
 
 ## Testing
 
