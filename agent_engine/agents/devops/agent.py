@@ -32,8 +32,13 @@ class DevOpsAgent(BaseAgent):
         if not agent_input.project_path or not path.exists():
             return missing_workspace_output(self.descriptor.agent_id, agent_input)
 
+        deploy_target = str(
+            agent_input.parameters.get("deploy_provider")
+            or agent_input.parameters.get("target_platform")
+            or "docker"
+        )
         repo_info = self.toolbox.devops.inspect_repository(agent_input.project_id, path)
-        plan = self.toolbox.devops.prepare_deployment_plan(agent_input.project_id, "docker")
+        plan = self.toolbox.devops.prepare_deployment_plan(agent_input.project_id, deploy_target)
         return AgentOutput(
             agent_id=self.descriptor.agent_id,
             status=AgentStatus.COMPLETED,
@@ -41,10 +46,14 @@ class DevOpsAgent(BaseAgent):
             summary=(
                 f"Dockerfiles: {len(repo_info['docker']['dockerfiles'])}, "
                 f"CI workflows: {len(repo_info['ci_cd']['workflows'])}, "
-                f"Deployment plan prepared (approval required)."
+                f"Deployment plan prepared ({deploy_target}, approval required)."
             ),
             artifacts={
                 "repository_devops": repo_info,
                 "deployment_proposal": plan.model_dump(mode="json"),
+            },
+            metadata={
+                "deploy_provider": deploy_target,
+                "requires_approval": plan.requires_approval,
             },
         )

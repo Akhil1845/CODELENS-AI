@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from agent_engine.agents.base_specialist import upstream_error_message, upstream_output
 from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolbox
 from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
 from shared.enums import AgentStatus
@@ -23,16 +24,19 @@ class RefactoringAgent(BaseAgent):
         return self._descriptor
 
     async def run(self, agent_input: AgentInput) -> AgentOutput:
-        code_out = agent_input.context.get("agent_outputs", {}).get("code_analysis", {})
+        upstream_err = upstream_error_message(agent_input, "code_analysis")
+        code_out = upstream_output(agent_input, "code_analysis")
         refactor_items = [
             f
             for f in code_out.get("findings", [])
-            if f.get("category") in {"refactoring", "duplicate_code"}
+            if isinstance(f, dict) and f.get("category") in {"refactoring", "duplicate_code"}
         ]
+        status = AgentStatus.PARTIALLY_COMPLETED if upstream_err else AgentStatus.COMPLETED
         return AgentOutput(
             agent_id=self.descriptor.agent_id,
-            status=AgentStatus.COMPLETED,
+            status=status,
             project_id=agent_input.project_id,
+            errors=[upstream_err] if upstream_err else [],
             summary=f"Identified {len(refactor_items)} refactoring/deduplication opportunity(ies).",
             artifacts={"refactoring_candidates": refactor_items},
         )

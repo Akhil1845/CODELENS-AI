@@ -78,5 +78,11 @@ Nodes communicate strictly through typed `WorkflowState` (`agent_engine/state/wo
 - Supports **Ollama** locally (`http://localhost:11434`) without requiring cloud keys.
 - Supports **OpenAI-compatible**, **Anthropic**, and **Google Gemini** adapters via environment variables (`backend/app/core/config.py`).
 - Supports task/agent-level model routing via `agent_model_routes` and dynamic adapter registration.
+- LLM-backed agents (`documentation`, `project_generation`) forward `provider`, `model`, `temperature`, `allow_fallback`, `timeout_seconds`, and `task_type` from workflow state/parameters.
 - Tracks `usage_calls`, `error_counts`, `last_errors`, and per-attempt latency.
 - Classifies failures explicitly (`not_configured`, `unknown_provider`, `unreachable`, `timeout`, `model_unavailable`, `http_error`, `invalid_response`, `unexpected_error`) and never fabricates LLM results.
+
+## Named Workflows & Specialist Error Propagation
+
+- Reusable presets in `agent_engine/workflows/definitions.py` (`NAMED_WORKFLOWS`, `resolve_workflow_agents`) can be invoked directly via `CentralOrchestrator.execute(..., workflow_name=...)`.
+- All 14 specialist agents support `SharedAgentToolbox` dependency injection, block cleanly when required workspaces are missing (never falling back to CWD), attach evidence from verified findings only, and propagate upstream or scanner errors honestly.

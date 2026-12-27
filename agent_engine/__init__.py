@@ -12,8 +12,11 @@ from agent_engine.observability import ExecutionEvent
 from agent_engine.orchestrator.graph import CentralOrchestrator, get_orchestrator
 from agent_engine.registry.registry import AgentRegistry, get_agent_registry
 from agent_engine.state.workflow_state import RetryConfig, WorkflowState
+from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolbox
+from agent_engine.workflows.definitions import NAMED_WORKFLOWS, resolve_workflow_agents
 
 __all__ = [
+    "NAMED_WORKFLOWS",
     "AgentRegistry",
     "ApprovalDecision",
     "ApprovalGateResult",
@@ -21,6 +24,7 @@ __all__ = [
     "ExecutionEvent",
     "ModelRouter",
     "RetryConfig",
+    "SharedAgentToolbox",
     "WorkflowState",
     "evaluate_agent_output",
     "evaluate_workflow",
@@ -28,5 +32,7 @@ __all__ = [
     "get_agent_registry",
     "get_model_router",
     "get_orchestrator",
+    "get_shared_toolbox",
     "requires_human_approval",
+    "resolve_workflow_agents",
 ]

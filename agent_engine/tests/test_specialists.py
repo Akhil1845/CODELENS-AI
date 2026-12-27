@@ -1,0 +1,392 @@
+"""Focused unit tests covering all 14 specialist agents and named workflows."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from agent_engine.agents.agent_discovery.agent import AgentDiscoveryAgent
+from agent_engine.agents.code_analysis.agent import CodeAnalysisAgent
+from agent_engine.agents.code_review.agent import CodeReviewAgent
+from agent_engine.agents.debugging.agent import DebuggingAgent
+from agent_engine.agents.devops.agent import DevOpsAgent
+from agent_engine.agents.documentation.agent import DocumentationAgent
+from agent_engine.agents.llm_discovery.agent import LlmDiscoveryAgent
+from agent_engine.agents.project_analysis.agent import ProjectAnalysisAgent
+from agent_engine.agents.project_generation.agent import ProjectGenerationAgent
+from agent_engine.agents.rag_discovery.agent import RagDiscoveryAgent
+from agent_engine.agents.refactoring.agent import RefactoringAgent
+from agent_engine.agents.security.agent import SecurityAgent
+from agent_engine.agents.technology_detection.agent import TechnologyDetectionAgent
+from agent_engine.agents.testing.agent import TestingAgent
+from agent_engine.model_router.router import ModelRouter
+from agent_engine.orchestrator.graph import CentralOrchestrator
+from agent_engine.providers.base import LLMProviderAdapter, build_error_response
+from agent_engine.registry.bootstrap import register_default_agents
+from agent_engine.registry.registry import AgentRegistry
+from agent_engine.tools.shared_tools import SharedAgentToolbox
+from agent_engine.workflows.definitions import NAMED_WORKFLOWS, resolve_workflow_agents
+from shared.contracts.agent_interface import AgentInput
+from shared.enums import AgentStatus, EvidenceStatus, SeverityLevel
+from shared.exceptions import ValidationError
+from shared.schemas import (
+    Citation,
+    CodeAnalysisReport,
+    DevOpsActionProposal,
+    EvidenceItem,
+    Finding,
+    IndexingSummary,
+    IntelligenceReport,
+    RetrievalResponse,
+    SecurityScanReport,
+    TestRunReport,
+)
+
+
+class _RecordingProvider(LLMProviderAdapter):
+    def __init__(self, *, response: dict[str, Any] | None = None) -> None:
+        self._response = response
+        self.calls: list[dict[str, Any]] = []
+
+    @property
+    def provider_name(self) -> str:
+        return "ollama"
+
+    @property
+    def default_model(self) -> str:
+        return "llama3.2"
+
+    def is_configured(self) -> bool:
+        return True
+
+    async def check_availability(self) -> dict[str, Any]:
+        return {"provider": "ollama", "configured": True, "reachable": True}
+
+    async def generate(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        model: str | None = None,
+        temperature: float = 0.1,
+        timeout_seconds: float = 30.0,
+    ) -> dict[str, Any]:
+        self.calls.append(
+            {
+                "prompt": prompt,
+                "system_prompt": system_prompt,
+                "model": model,
+                "temperature": temperature,
+                "timeout_seconds": timeout_seconds,
+            }
+        )
+        if self._response is not None:
+            return self._response
+        return {
+            "available": True,
+            "provider": "ollama",
+            "model": model or "llama3.2",
+            "text": "synthesized-output",
+        }
+
+
+def _make_input(
+    *,
+    project_path: str | None = None,
+    instruction: str = "Analyze project",
+    context: dict[str, Any] | None = None,
+    parameters: dict[str, Any] | None = None,
+) -> AgentInput:
+    return AgentInput(
+        project_id="proj_spec_1",
+        task_id="task_spec_1",
+        instruction=instruction,
+        project_path=project_path,
+        context=context or {},
+        parameters=parameters or {},
+    )
+
+
+def _sample_evidence() -> EvidenceItem:
+    return EvidenceItem(
+        source="app.py",
+        file_path="app.py",
+        line_start=1,
+        line_end=3,
+        snippet="app = FastAPI()",
+        collector="test",
+    )
+
+
+async def test_intelligence_subset_agents_block_when_workspace_missing() -> None:
+    intel_mock = MagicMock()
+    toolbox = SharedAgentToolbox(intelligence=intel_mock)
+    agents = [
+        ProjectAnalysisAgent(toolbox=toolbox),
+        TechnologyDetectionAgent(toolbox=toolbox),
+        LlmDiscoveryAgent(toolbox=toolbox),
+        AgentDiscoveryAgent(toolbox=toolbox),
+    ]
+    for agent in agents:
+        out = await agent.execute(_make_input(project_path=None))
+        assert out.status == AgentStatus.BLOCKED
+        assert out.errors
+    intel_mock.analyze_project.assert_not_called()
+
+
+async def test_project_analysis_forwards_evidence_and_warnings(tmp_path: Path) -> None:
+    finding = Finding(
+        id="f1",
+        title="FastAPI detected",
+        description="Found FastAPI import",
+        category="framework",
+        severity=SeverityLevel.INFO,
+        evidence_status=EvidenceStatus.SOURCE_CONFIRMED,
+        evidence=[_sample_evidence()],
+    )
+    report = IntelligenceReport(
+        project_id="proj_spec_1",
+        project_path=str(tmp_path),
+        architecture_summary="Simple FastAPI app.",
+        findings=[finding],
+        warnings=["Skipped binary asset."],
+    )
+    intel_mock = MagicMock()
+    intel_mock.analyze_project.return_value = report
+    toolbox = SharedAgentToolbox(intelligence=intel_mock)
+
+    out = await ProjectAnalysisAgent(toolbox=toolbox).execute(
+        _make_input(project_path=str(tmp_path))
+    )
+    assert out.status == AgentStatus.COMPLETED
+    assert len(out.evidence) == 1
+    assert out.metadata["warnings"] == ["Skipped binary asset."]
+
+
+async def test_rag_discovery_and_code_analysis_report_errors_honestly(tmp_path: Path) -> None:
+    intel_mock = MagicMock()
+    intel_mock.analyze_project.return_value = IntelligenceReport(
+        project_id="proj_spec_1",
+        project_path=str(tmp_path),
+    )
+    knowledge_mock = MagicMock()
+    knowledge_mock.ingest_project.return_value = IndexingSummary(
+        project_id="proj_spec_1",
+        indexed_files=1,
+        total_chunks=2,
+        embedding_provider="test",
+        vector_store="in_memory",
+        errors=["Failed to parse bad.py"],
+    )
+    code_mock = MagicMock()
+    code_mock.analyze_project.return_value = CodeAnalysisReport(
+        project_id="proj_spec_1",
+        files_analyzed=0,
+        errors=["SyntaxError in app.py"],
+    )
+    toolbox = SharedAgentToolbox(
+        intelligence=intel_mock,
+        knowledge=knowledge_mock,
+        code_engine=code_mock,
+    )
+
+    rag_out = await RagDiscoveryAgent(toolbox=toolbox).execute(
+        _make_input(project_path=str(tmp_path))
+    )
+    assert rag_out.status == AgentStatus.PARTIALLY_COMPLETED
+    assert rag_out.errors == ["Failed to parse bad.py"]
+
+    code_out = await CodeAnalysisAgent(toolbox=toolbox).execute(
+        _make_input(project_path=str(tmp_path))
+    )
+    assert code_out.status == AgentStatus.FAILED
+    assert code_out.errors == ["SyntaxError in app.py"]
+
+
+async def test_security_testing_and_devops_agents_report_real_status(tmp_path: Path) -> None:
+    sec_mock = MagicMock()
+    sec_mock.scan_project.return_value = SecurityScanReport(
+        project_id="proj_spec_1",
+        scanners_executed=[],
+        scanners_unavailable={"bandit": "not installed"},
+        status=EvidenceStatus.BLOCKED,
+    )
+    sec_mock.run_tests.return_value = TestRunReport(
+        project_id="proj_spec_1",
+        runner="docker",
+        executed=False,
+        status=EvidenceStatus.BLOCKED,
+        output="Docker daemon not available",
+    )
+    sec_mock.generate_test_drafts.return_value = {"drafts": "not-a-list"}
+
+    devops_mock = MagicMock()
+    devops_mock.inspect_repository.return_value = {
+        "docker": {"dockerfiles": ["Dockerfile"]},
+        "ci_cd": {"workflows": [".github/workflows/ci.yml"]},
+    }
+    devops_mock.prepare_deployment_plan.return_value = DevOpsActionProposal(
+        project_id="proj_spec_1",
+        action_type="deploy",
+        target="flyio",
+        requires_approval=True,
+    )
+
+    toolbox = SharedAgentToolbox(security_qa=sec_mock, devops=devops_mock)
+
+    sec_out = await SecurityAgent(toolbox=toolbox).execute(
+        _make_input(project_path=str(tmp_path))
+    )
+    assert sec_out.status == AgentStatus.BLOCKED
+    assert sec_out.errors
+    assert sec_out.metadata["scanners_unavailable"] == {"bandit": "not installed"}
+
+    test_out = await TestingAgent(toolbox=toolbox).execute(
+        _make_input(project_path=str(tmp_path), parameters={"target_file": "app.py"})
+    )
+    assert test_out.status == AgentStatus.BLOCKED
+    assert "Docker daemon not available" in test_out.errors[0]
+    assert "Draft templates generated: 0." in test_out.summary
+    sec_mock.generate_test_drafts.assert_called_once_with(
+        "proj_spec_1", tmp_path, target_file="app.py"
+    )
+
+    devops_out = await DevOpsAgent(toolbox=toolbox).execute(
+        _make_input(
+            project_path=str(tmp_path),
+            parameters={"provider": "ollama", "deploy_provider": "flyio"},
+        )
+    )
+    assert devops_out.status == AgentStatus.COMPLETED
+    assert devops_out.metadata["deploy_provider"] == "flyio"
+    assert devops_out.metadata["requires_approval"] is True
+    devops_mock.prepare_deployment_plan.assert_called_once_with("proj_spec_1", "flyio")
+
+
+async def test_dependent_agents_surface_upstream_failures() -> None:
+    knowledge_mock = MagicMock()
+    knowledge_mock.retrieve_context.return_value = RetrievalResponse(
+        project_id="proj_spec_1",
+        query="q",
+        citations=[
+            Citation(
+                project_id="proj_spec_1",
+                document_id="d1",
+                file_path="app.py",
+                line_start=1,
+                line_end=5,
+                chunk_id="c1",
+                score=0.9,
+                excerpt="def main(): pass",
+                content_hash="abc",
+            )
+        ],
+        warnings=["Using fallback retriever."],
+    )
+    toolbox = SharedAgentToolbox(knowledge=knowledge_mock)
+    ctx = {
+        "agent_outputs": {
+            "code_analysis": {"status": "failed", "errors": ["AST crash"]},
+            "rag_discovery": {"status": "blocked", "errors": ["No workspace"]},
+        }
+    }
+
+    review_out = await CodeReviewAgent(toolbox=toolbox).execute(_make_input(context=ctx))
+    assert review_out.status == AgentStatus.PARTIALLY_COMPLETED
+    assert len(review_out.errors) == 2
+    assert review_out.metadata["warnings"] == ["Using fallback retriever."]
+
+    debug_out = await DebuggingAgent(toolbox=toolbox).execute(_make_input(context=ctx))
+    assert debug_out.status == AgentStatus.PARTIALLY_COMPLETED
+    assert "code_analysis" in debug_out.errors[0]
+
+    refactor_out = await RefactoringAgent(toolbox=toolbox).execute(_make_input(context=ctx))
+    assert refactor_out.status == AgentStatus.PARTIALLY_COMPLETED
+    assert "code_analysis" in refactor_out.errors[0]
+
+
+async def test_documentation_and_project_generation_forward_llm_options() -> None:
+    provider = _RecordingProvider()
+    router = ModelRouter(
+        adapters=[provider],
+        default_provider="ollama",
+        agent_model_routes={"project_generation": ("ollama", "codellama")},
+    )
+    knowledge_mock = MagicMock()
+    knowledge_mock.retrieve_context.return_value = RetrievalResponse(
+        project_id="proj_spec_1",
+        query="arch",
+    )
+    toolbox = SharedAgentToolbox(knowledge=knowledge_mock, model_router=router)
+
+    doc_out = await DocumentationAgent(toolbox=toolbox).execute(
+        _make_input(
+            context={"intelligence_report": {"architecture_summary": "Verified summary."}},
+            parameters={"provider": "ollama", "model": "mistral", "temperature": 0.3},
+        )
+    )
+    assert doc_out.status == AgentStatus.COMPLETED
+    assert doc_out.artifacts["llm_synthesized"] is True
+    assert doc_out.metadata["llm_model"] == "mistral"
+    assert provider.calls[0]["model"] == "mistral"
+    assert provider.calls[0]["temperature"] == 0.3
+    assert "UNTRUSTED" in provider.calls[0]["prompt"].upper()
+
+    gen_out = await ProjectGenerationAgent(toolbox=toolbox).execute(
+        _make_input(
+            instruction="Build a CLI tool",
+            parameters={"allow_fallback": False},
+        )
+    )
+    assert gen_out.status == AgentStatus.COMPLETED
+    assert gen_out.artifacts["model"] == "codellama"
+    assert provider.calls[1]["model"] == "codellama"
+
+    failing_provider = _RecordingProvider(
+        response=build_error_response(
+            provider="ollama",
+            model="llama3.2",
+            error="model missing",
+            error_type="model_unavailable",
+        )
+    )
+    fail_toolbox = SharedAgentToolbox(
+        knowledge=knowledge_mock,
+        model_router=ModelRouter(adapters=[failing_provider], default_provider="ollama"),
+    )
+    doc_fallback = await DocumentationAgent(toolbox=fail_toolbox).execute(
+        _make_input(context={"intelligence_report": {"architecture_summary": "Plain summary."}})
+    )
+    assert doc_fallback.status == AgentStatus.COMPLETED
+    assert doc_fallback.artifacts["llm_synthesized"] is False
+    assert doc_fallback.artifacts["documentation_markdown"] == "Plain summary."
+    assert doc_fallback.metadata["llm_error_type"] == "model_unavailable"
+
+    gen_blocked = await ProjectGenerationAgent(toolbox=fail_toolbox).execute(
+        _make_input(instruction="Build an API")
+    )
+    assert gen_blocked.status == AgentStatus.BLOCKED
+    assert gen_blocked.metadata["llm_error_type"] == "model_unavailable"
+
+
+async def test_named_workflows_and_orchestrator_routing(tmp_path: Path) -> None:
+    assert "full_analysis" in NAMED_WORKFLOWS
+    assert resolve_workflow_agents("security_audit") == ["project_analysis", "security"]
+
+    with pytest.raises(ValidationError, match="Unknown workflow"):
+        resolve_workflow_agents("does_not_exist")
+
+    (tmp_path / "main.py").write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+    orchestrator = CentralOrchestrator(registry=register_default_agents(AgentRegistry()))
+    result = await orchestrator.execute(
+        project_id="proj_named_wf",
+        project_path=str(tmp_path),
+        instruction="Run security audit",
+        workflow_name="security_audit",
+    )
+    assert result["routing_reason"] == "named_workflow:security_audit"
+    assert set(result["agent_outputs"].keys()) == {"project_analysis", "security"}
+    assert result["status"] == AgentStatus.COMPLETED.value

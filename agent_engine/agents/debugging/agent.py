@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from agent_engine.agents.base_specialist import upstream_error_message, upstream_output
 from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolbox
 from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
 from shared.enums import AgentStatus
@@ -31,19 +32,28 @@ class DebuggingAgent(BaseAgent):
                 agent_id=self.descriptor.agent_id,
                 status=AgentStatus.COMPLETED,
                 project_id=agent_input.project_id,
-                summary=f"Parsed traceback: {parsed.get('exception_type') or 'unknown'} ({len(parsed.get('frames', []))} frame(s)).",
+                summary=(
+                    f"Parsed traceback: {parsed.get('exception_type') or 'unknown'} "
+                    f"({len(parsed.get('frames', []))} frame(s))."
+                ),
                 artifacts={"parsed_traceback": parsed},
             )
 
-        code_artifact = agent_input.context.get("agent_outputs", {}).get("code_analysis", {})
+        upstream_err = upstream_error_message(agent_input, "code_analysis")
+        code_artifact = upstream_output(agent_input, "code_analysis")
         findings = code_artifact.get("findings", [])
-        syntax_errors = [f for f in findings if f.get("category") == "syntax_error"]
+        syntax_errors = [
+            f for f in findings if isinstance(f, dict) and f.get("category") == "syntax_error"
+        ]
+        status = AgentStatus.PARTIALLY_COMPLETED if upstream_err else AgentStatus.COMPLETED
         return AgentOutput(
             agent_id=self.descriptor.agent_id,
-            status=AgentStatus.COMPLETED,
+            status=status,
             project_id=agent_input.project_id,
+            errors=[upstream_err] if upstream_err else [],
             summary=(
-                f"No runtime traceback supplied. Inspected AST syntax errors: {len(syntax_errors)} found."
+                "No runtime traceback supplied. "
+                f"Inspected AST syntax errors: {len(syntax_errors)} found."
             ),
             artifacts={"syntax_errors": syntax_errors},
         )

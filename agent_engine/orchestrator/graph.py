@@ -28,6 +28,7 @@ from agent_engine.workflows.definitions import (
     DEPENDENT_SPECIALISTS,
     DISCOVERY_FANOUT_AGENTS,
     PARALLEL_SPECIALISTS,
+    resolve_workflow_agents,
 )
 from shared.contracts.agent_interface import AgentInput, AgentOutput
 from shared.enums import AgentStatus, ApprovalStatus
@@ -180,6 +181,10 @@ class CentralOrchestrator:
         if requested:
             selected = list(requested)
             routing_reason = "explicit_requested_agents"
+        elif parameters.get("workflow_name"):
+            wf_name = str(parameters["workflow_name"])
+            selected = resolve_workflow_agents(wf_name)
+            routing_reason = f"named_workflow:{wf_name.strip().lower()}"
         elif parameters.get("auto_route") is True:
             selected = self.registry.select_agents_for_task(
                 state.get("instruction", ""),
@@ -655,6 +660,7 @@ class CentralOrchestrator:
         project_path: str | None,
         instruction: str,
         requested_agents: list[str] | None = None,
+        workflow_name: str | None = None,
         parameters: dict[str, Any] | None = None,
         max_retries: int | None = None,
         retry_backoff_seconds: float | None = None,
@@ -665,6 +671,8 @@ class CentralOrchestrator:
     ) -> dict[str, Any]:
         pid = validate_project_id(project_id)
         params = dict(parameters or {})
+        if workflow_name is not None and "workflow_name" not in params:
+            params["workflow_name"] = workflow_name
         retry_cfg = RetryConfig(
             max_retries=(
                 max_retries if max_retries is not None else self.default_retry_config.max_retries

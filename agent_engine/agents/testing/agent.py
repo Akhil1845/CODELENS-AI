@@ -32,22 +32,33 @@ class TestingAgent(BaseAgent):
         if not agent_input.project_path or not path.exists():
             return missing_workspace_output(self.descriptor.agent_id, agent_input)
 
-        run_report = self.toolbox.security_qa.run_tests(agent_input.project_id, path)
-        drafts = self.toolbox.security_qa.generate_test_drafts(agent_input.project_id, path)
+        raw_target = agent_input.parameters.get("target_file")
+        target_file = str(raw_target) if raw_target else None
 
-        status = (
-            AgentStatus.BLOCKED
-            if run_report.status == EvidenceStatus.BLOCKED
-            else AgentStatus.COMPLETED
+        run_report = self.toolbox.security_qa.run_tests(agent_input.project_id, path)
+        drafts = self.toolbox.security_qa.generate_test_drafts(
+            agent_input.project_id, path, target_file=target_file
         )
+        draft_list = drafts.get("drafts")
+        draft_count = len(draft_list) if isinstance(draft_list, list) else 0
+
+        if run_report.status == EvidenceStatus.BLOCKED:
+            status = AgentStatus.BLOCKED
+            reason = run_report.output.strip() or "Sandboxed test runner is blocked or unavailable."
+            errors = [reason[:300]]
+        else:
+            status = AgentStatus.COMPLETED
+            errors = []
+
         return AgentOutput(
             agent_id=self.descriptor.agent_id,
             status=status,
             project_id=agent_input.project_id,
+            errors=errors,
             summary=(
                 f"Test runner status={run_report.status.value}, executed={run_report.executed}, "
                 f"passed={run_report.passed}, failed={run_report.failed}. "
-                f"Draft templates generated: {len(drafts.get('drafts', []))}."
+                f"Draft templates generated: {draft_count}."
             ),
             artifacts={
                 "test_run": run_report.model_dump(mode="json"),
