@@ -196,7 +196,7 @@ export async function checkHealth(): Promise<HealthCheckResult> {
             api: ['api'],
             postgres: ['postgres', 'postgresql', 'database'],
             redis: ['redis'],
-            chroma: ['chroma', 'chromadb', 'vector_store'],
+            chromadb: ['chroma', 'chromadb', 'vector_store'],
           };
           const aliases = aliasMap[svc.id] ?? [svc.id, svc.name.toLowerCase()];
           const match = components.find((c) => {

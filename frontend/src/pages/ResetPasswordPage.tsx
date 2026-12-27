@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, confirmPasswordReset } from '@/stitch/services/api';
 import { useApp } from '@/stitch/context/AppContext';
 import { ServerUnreachable } from '@/stitch/components/ServerUnreachable';
+import { PasswordStrengthBar } from '@/stitch/components/PasswordStrengthBar';
 
 export function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
@@ -126,6 +127,7 @@ export function ResetPasswordPage() {
                   {showPassword ? 'Hide' : 'Show'}
                 </button>
               </div>
+              <PasswordStrengthBar password={newPassword} />
             </div>
 
             <div className="flex flex-col gap-xs">
