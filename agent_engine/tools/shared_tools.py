@@ -13,29 +13,46 @@ from security_qa.service import SecurityQAService, get_security_qa_service
 class SharedAgentToolbox:
     """Single dependency container providing documented interfaces to all modules."""
 
+    def __init__(
+        self,
+        *,
+        intelligence: IntelligenceService | None = None,
+        knowledge: KnowledgeService | None = None,
+        code_engine: CodeEngineService | None = None,
+        security_qa: SecurityQAService | None = None,
+        devops: DevOpsService | None = None,
+        model_router: ModelRouter | None = None,
+    ) -> None:
+        self._intelligence = intelligence
+        self._knowledge = knowledge
+        self._code_engine = code_engine
+        self._security_qa = security_qa
+        self._devops = devops
+        self._model_router = model_router
+
     @property
     def intelligence(self) -> IntelligenceService:
-        return get_intelligence_service()
+        return self._intelligence if self._intelligence is not None else get_intelligence_service()
 
     @property
     def knowledge(self) -> KnowledgeService:
-        return get_knowledge_service()
+        return self._knowledge if self._knowledge is not None else get_knowledge_service()
 
     @property
     def code_engine(self) -> CodeEngineService:
-        return get_code_engine()
+        return self._code_engine if self._code_engine is not None else get_code_engine()
 
     @property
     def security_qa(self) -> SecurityQAService:
-        return get_security_qa_service()
+        return self._security_qa if self._security_qa is not None else get_security_qa_service()
 
     @property
     def devops(self) -> DevOpsService:
-        return get_devops_service()
+        return self._devops if self._devops is not None else get_devops_service()
 
     @property
     def model_router(self) -> ModelRouter:
-        return get_model_router()
+        return self._model_router if self._model_router is not None else get_model_router()
 
 
 def get_shared_toolbox() -> SharedAgentToolbox:

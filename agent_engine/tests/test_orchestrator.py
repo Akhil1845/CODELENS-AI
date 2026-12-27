@@ -1,12 +1,126 @@
-"""Tests for AgentRegistry, Pydantic contracts, ModelRouter, and LangGraph CentralOrchestrator."""
+"""Tests for AgentRegistry, Pydantic contracts, ModelRouter, approvals, and CentralOrchestrator."""
 
+from __future__ import annotations
+
+import asyncio
 from pathlib import Path
+from typing import Any
 
+import httpx
+import pytest
+from langgraph.checkpoint.memory import MemorySaver
+
+from agent_engine.checkpoints.approval import evaluate_workflow_approval, requires_human_approval
+from agent_engine.evaluation.evaluator import evaluate_agent_output, evaluate_workflow
 from agent_engine.model_router.router import ModelRouter
 from agent_engine.orchestrator.graph import CentralOrchestrator
+from agent_engine.providers.base import LLMProviderAdapter, build_error_response
+from agent_engine.providers.cloud import AnthropicAdapter, GeminiAdapter, OpenAICompatibleAdapter
+from agent_engine.providers.ollama import OllamaProviderAdapter
 from agent_engine.registry.bootstrap import register_default_agents
 from agent_engine.registry.registry import AgentRegistry
-from shared.enums import AgentStatus
+from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
+from shared.enums import AgentStatus, ApprovalStatus
+from shared.exceptions import ResourceNotFoundError, ValidationError
+
+
+class _StubAgent(BaseAgent):
+    """Minimal deterministic test agent with configurable behavior."""
+
+    def __init__(
+        self,
+        agent_id: str,
+        *,
+        depends_on: list[str] | None = None,
+        supports_parallel: bool = False,
+        timeout_seconds: int = 30,
+        owner_module: str = "agent_engine",
+        fn: Any = None,
+    ) -> None:
+        self._descriptor = AgentDescriptor(
+            agent_id=agent_id,
+            name=f"Stub {agent_id}",
+            description=f"Test stub for {agent_id}.",
+            owner_module=owner_module,
+            supports_parallel=supports_parallel,
+            depends_on=depends_on or [],
+            timeout_seconds=timeout_seconds,
+        )
+        self._fn = fn
+
+    @property
+    def descriptor(self) -> AgentDescriptor:
+        return self._descriptor
+
+    async def run(self, agent_input: AgentInput) -> AgentOutput:
+        if self._fn is not None:
+            return await self._fn(agent_input)
+        return AgentOutput(
+            agent_id=self.descriptor.agent_id,
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            summary=f"Completed {self.descriptor.agent_id}.",
+        )
+
+
+class _CrashingExecuteAgent(_StubAgent):
+    """Agent overriding execute() to simulate an unhandled orchestrator-level error."""
+
+    async def execute(self, agent_input: AgentInput) -> AgentOutput:
+        raise RuntimeError("boom outside run()")
+
+
+class _FakeProviderAdapter(LLMProviderAdapter):
+    def __init__(
+        self,
+        name: str,
+        *,
+        configured: bool = True,
+        default_model: str = "fake-model",
+        response: dict[str, Any] | None = None,
+    ) -> None:
+        self._name = name
+        self._configured = configured
+        self._default_model = default_model
+        self._response = response or {
+            "available": True,
+            "provider": name,
+            "model": default_model,
+            "text": f"response-from-{name}",
+        }
+        self.calls: list[dict[str, Any]] = []
+
+    @property
+    def provider_name(self) -> str:
+        return self._name
+
+    @property
+    def default_model(self) -> str:
+        return self._default_model
+
+    def is_configured(self) -> bool:
+        return self._configured
+
+    async def check_availability(self) -> dict[str, Any]:
+        return {
+            "provider": self._name,
+            "configured": self._configured,
+            "reachable": None,
+            "default_model": self._default_model,
+        }
+
+    async def generate(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        model: str | None = None,
+        temperature: float = 0.1,
+        timeout_seconds: float = 30.0,
+    ) -> dict[str, Any]:
+        resolved_model = model or self._default_model
+        self.calls.append({"prompt": prompt, "model": resolved_model})
+        return {**self._response, "model": resolved_model}
 
 
 def test_agent_registry_and_topological_plan() -> None:
@@ -20,15 +134,355 @@ def test_agent_registry_and_topological_plan() -> None:
     assert plan.index("code_analysis") < plan.index("code_review")
 
 
+def test_agent_registry_capabilities_validation_and_routing() -> None:
+    registry = register_default_agents(AgentRegistry())
+
+    security_agents = registry.find_by_capability("security")
+    assert [a.descriptor.agent_id for a in security_agents] == ["security"]
+
+    selected = registry.select_agents_for_task("Run security scan and review docker deployment")
+    assert "security" in selected
+    assert "devops" in selected
+    assert "code_review" in selected
+
+    custom = _StubAgent("custom_audit", supports_parallel=True)
+    registry.register(custom, capabilities=["audit", "compliance"])
+    assert registry.get_capabilities("custom_audit") == ("audit", "compliance")
+    assert [a.descriptor.agent_id for a in registry.find_by_capability("audit")] == ["custom_audit"]
+
+    with pytest.raises(ValidationError):
+        registry.register(custom)
+
+    registry.register(custom, replace=True, capabilities=["audit"])
+    registry.unregister("custom_audit")
+    assert not registry.has("custom_audit")
+
+    with pytest.raises(ResourceNotFoundError):
+        registry.get("nonexistent_agent")
+
+    cyc_registry = AgentRegistry()
+    cyc_registry.register(_StubAgent("a", depends_on=["b"]))
+    cyc_registry.register(_StubAgent("b", depends_on=["a"]))
+    with pytest.raises(ValidationError, match="Cyclic"):
+        cyc_registry.resolve_execution_plan(["a"])
+
+
 async def test_model_router_reports_unconfigured_cloud_honestly() -> None:
     router = ModelRouter()
     avail = await router.check_availability()
     assert "ollama" in avail["providers"]
     assert "openai" in avail["providers"]
+    assert avail["providers"]["openai"]["reachable"] is None
     res = await router.generate("hello", provider="openai", allow_fallback=False)
-    # Unless user intentionally set OPENAI_API_KEY in env, it reports not configured without crashing
     if not res["available"]:
         assert "not configured" in res["error"].lower()
+        assert res["error_type"] in {"not_configured", "unreachable", "http_error"}
+
+
+async def test_model_router_task_routing_unknown_provider_and_telemetry() -> None:
+    ollama = _FakeProviderAdapter(
+        "ollama",
+        configured=True,
+        default_model="llama3.2",
+        response=build_error_response(
+            provider="ollama",
+            model="llama3.2",
+            error="model not found",
+            error_type="model_unavailable",
+        ),
+    )
+    cloud = _FakeProviderAdapter("openai", configured=True, default_model="gpt-4o-mini")
+    router = ModelRouter(
+        adapters=[ollama, cloud],
+        default_provider="ollama",
+        agent_model_routes={"code_review": ("openai", "gpt-4o")},
+    )
+
+    unknown = await router.generate("hi", provider="unknown_xyz", allow_fallback=False)
+    assert unknown["available"] is False
+    assert unknown["error_type"] == "unknown_provider"
+
+    routed = await router.generate("review this", task_type="code_review", allow_fallback=False)
+    assert routed["available"] is True
+    assert routed["provider"] == "openai"
+    assert routed["model"] == "gpt-4o"
+
+    strict_fail = await router.generate("hi", provider="ollama", allow_fallback=False)
+    assert strict_fail["available"] is False
+    assert strict_fail["error_type"] == "model_unavailable"
+
+    fallback_ok = await router.generate("hi", provider="ollama", allow_fallback=True)
+    assert fallback_ok["available"] is True
+    assert fallback_ok["provider"] == "openai"
+    assert len(fallback_ok["attempts"]) == 1
+
+    avail = await router.check_availability()
+    assert avail["usage_calls"]["openai"] == 2
+    assert avail["error_counts"]["ollama"] == 2
+    assert avail["error_counts"]["unknown_xyz"] == 1
+
+
+async def test_provider_adapters_classify_timeouts_and_missing_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    openai = OpenAICompatibleAdapter(api_key="", default_model="gpt-4o-mini")
+    assert openai.is_configured() is False
+    openai_res = await openai.generate("hello")
+    assert openai_res["available"] is False
+    assert openai_res["error_type"] == "not_configured"
+
+    anthropic = AnthropicAdapter(api_key="", default_model="claude-test")
+    assert (await anthropic.check_availability())["reachable"] is None
+    assert (await anthropic.generate("hello"))["error_type"] == "not_configured"
+
+    gemini = GeminiAdapter(api_key="", default_model="gemini-test")
+    assert (await gemini.check_availability())["reachable"] is None
+    assert (await gemini.generate("hello"))["error_type"] == "not_configured"
+
+    class _TimeoutClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _TimeoutClient:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            return None
+
+        async def post(self, *args: Any, **kwargs: Any) -> Any:
+            raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(httpx, "AsyncClient", _TimeoutClient)
+    ollama = OllamaProviderAdapter(base_url="http://localhost:11434", default_model="llama3.2")
+    timeout_res = await ollama.generate("hello", timeout_seconds=1.0)
+    assert timeout_res["available"] is False
+    assert timeout_res["error_type"] == "timeout"
+
+
+async def test_parallel_execution_runs_independent_agents_concurrently() -> None:
+    started: set[str] = set()
+    both_started = asyncio.Event()
+
+    async def _worker(agent_input: AgentInput) -> AgentOutput:
+        name = agent_input.parameters.get("marker", "")
+        started.add(name)
+        if len(started) == 2:
+            both_started.set()
+        await asyncio.wait_for(both_started.wait(), timeout=2.0)
+        return AgentOutput(
+            agent_id="tmp",
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            summary=f"Ran {name} concurrently.",
+        )
+
+    async def _worker_a(agent_input: AgentInput) -> AgentOutput:
+        return await _worker(agent_input.model_copy(update={"parameters": {"marker": "a"}}))
+
+    async def _worker_b(agent_input: AgentInput) -> AgentOutput:
+        return await _worker(agent_input.model_copy(update={"parameters": {"marker": "b"}}))
+
+    registry = AgentRegistry()
+    registry.register(_StubAgent("custom_a", supports_parallel=True, fn=_worker_a))
+    registry.register(_StubAgent("custom_b", supports_parallel=True, fn=_worker_b))
+    registry.register(_StubAgent("custom_c", depends_on=["custom_a", "custom_b"]))
+
+    orchestrator = CentralOrchestrator(registry=registry)
+    result = await orchestrator.execute(
+        project_id="proj_parallel",
+        project_path=None,
+        instruction="Run custom parallel pipeline",
+        requested_agents=["custom_c"],
+    )
+    assert result["status"] == AgentStatus.COMPLETED.value
+    assert set(result["agent_outputs"].keys()) == {"custom_a", "custom_b", "custom_c"}
+    assert result["evaluation_summary"]["agents_executed"] == 3
+
+
+async def test_retries_timeouts_and_exception_isolation() -> None:
+    attempts: dict[str, int] = {"flaky": 0, "blocked": 0}
+
+    async def _flaky(agent_input: AgentInput) -> AgentOutput:
+        attempts["flaky"] += 1
+        if attempts["flaky"] < 2:
+            return AgentOutput(
+                agent_id="flaky",
+                status=AgentStatus.FAILED,
+                project_id=agent_input.project_id,
+                errors=["transient error"],
+                summary="Failed transiently.",
+            )
+        return AgentOutput(
+            agent_id="flaky",
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            summary="Succeeded on retry.",
+        )
+
+    async def _slow(agent_input: AgentInput) -> AgentOutput:
+        await asyncio.sleep(1.0)
+        return AgentOutput(
+            agent_id="slow",
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            summary="Should have timed out.",
+        )
+
+    async def _blocked(agent_input: AgentInput) -> AgentOutput:
+        attempts["blocked"] += 1
+        return AgentOutput(
+            agent_id="blocked",
+            status=AgentStatus.BLOCKED,
+            project_id=agent_input.project_id,
+            errors=["missing prereq"],
+            summary="Blocked.",
+        )
+
+    registry = AgentRegistry()
+    registry.register(_StubAgent("flaky", supports_parallel=True, fn=_flaky))
+    registry.register(_StubAgent("slow", supports_parallel=True, fn=_slow))
+    registry.register(_StubAgent("blocked", supports_parallel=True, fn=_blocked))
+    registry.register(_CrashingExecuteAgent("crasher", supports_parallel=True))
+
+    orchestrator = CentralOrchestrator(
+        registry=registry,
+        max_retries=1,
+        retry_backoff_seconds=0.0,
+        default_timeout_seconds=0.05,
+    )
+    result = await orchestrator.execute(
+        project_id="proj_resilience",
+        project_path=None,
+        instruction="Test resilience",
+        requested_agents=["flaky", "slow", "blocked", "crasher"],
+    )
+
+    outputs = result["agent_outputs"]
+    assert result["status"] == AgentStatus.PARTIALLY_COMPLETED.value
+    assert outputs["flaky"]["status"] == AgentStatus.COMPLETED.value
+    assert outputs["flaky"]["metadata"]["attempts"] == 2
+    assert outputs["slow"]["status"] == AgentStatus.FAILED.value
+    assert outputs["slow"]["metadata"]["timed_out"] is True
+    assert outputs["blocked"]["status"] == AgentStatus.BLOCKED.value
+    assert attempts["blocked"] == 1
+    assert outputs["crasher"]["status"] == AgentStatus.FAILED.value
+    assert result["evaluation_summary"]["retry_count"] >= 1
+    assert result["evaluation_summary"]["timeout_count"] == 1
+
+
+async def test_human_approval_gate_stateless_and_checkpointer_interrupt() -> None:
+    gate = requires_human_approval("production_deploy", {"environment": "production"})
+    assert gate["requires_approval"] is True
+    assert gate["status"] == ApprovalStatus.PENDING.value
+
+    wf_gate = evaluate_workflow_approval(["devops"], {"environment": "production"})
+    assert wf_gate.requires_approval is True
+    assert wf_gate.status == ApprovalStatus.PENDING
+
+    ran: list[str] = []
+
+    async def _recorder(agent_input: AgentInput) -> AgentOutput:
+        ran.append("executed")
+        return AgentOutput(
+            agent_id="deploy_step",
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            summary="Deployed after approval.",
+        )
+
+    registry = AgentRegistry()
+    registry.register(_StubAgent("deploy_step", supports_parallel=True, fn=_recorder))
+
+    stateless = CentralOrchestrator(registry=registry)
+    blocked = await stateless.execute(
+        project_id="proj_approval",
+        project_path=None,
+        instruction="Deploy to production",
+        requested_agents=["deploy_step"],
+        parameters={"environment": "production"},
+    )
+    assert blocked["status"] == AgentStatus.BLOCKED.value
+    assert blocked["approval_required"] is True
+    assert blocked["approval_status"] == ApprovalStatus.PENDING.value
+    assert blocked["agent_outputs"] == {}
+    assert ran == []
+
+    approved = await stateless.execute(
+        project_id="proj_approval",
+        project_path=None,
+        instruction="Deploy to production",
+        requested_agents=["deploy_step"],
+        parameters={"environment": "production", "approval_granted": True, "approved_by": "ops"},
+    )
+    assert approved["status"] == AgentStatus.COMPLETED.value
+    assert approved["approval_status"] == ApprovalStatus.APPROVED.value
+    assert ran == ["executed"]
+
+    ran.clear()
+    interrupting = CentralOrchestrator(registry=registry, checkpointer=MemorySaver())
+    paused = await interrupting.execute(
+        project_id="proj_approval",
+        project_path=None,
+        instruction="Deploy with interrupt",
+        requested_agents=["deploy_step"],
+        parameters={"require_approval": True},
+        thread_id="approval-thread-1",
+    )
+    assert "__interrupt__" in paused
+    assert ran == []
+
+    resumed = await interrupting.resume_approval(
+        thread_id="approval-thread-1",
+        approved=True,
+        actor="lead-engineer",
+    )
+    assert resumed["status"] == AgentStatus.COMPLETED.value
+    assert resumed["approval_status"] == ApprovalStatus.APPROVED.value
+    assert ran == ["executed"]
+
+
+def test_evaluator_handles_malformed_output_and_aggregates_workflow() -> None:
+    bad = evaluate_agent_output({"agent_id": "broken"})
+    assert bad["contract_valid"] is False
+    assert bad["issues"]
+
+    summary = evaluate_workflow(
+        {
+            "broken": {"agent_id": "broken"},
+            "ok": {
+                "agent_id": "ok",
+                "status": "completed",
+                "project_id": "p1",
+                "summary": "All good.",
+                "execution_time": 0.2,
+                "metadata": {"attempts": 1},
+            },
+        },
+        [{"event": "agent_retry_scheduled"}],
+        total_execution_time=0.2,
+    )
+    assert summary["agents_executed"] == 2
+    assert summary["contract_valid_count"] == 1
+    assert summary["contract_invalid_count"] == 1
+    assert summary["retry_count"] == 1
+
+
+async def test_auto_routing_executes_only_selected_agents(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    orchestrator = CentralOrchestrator(registry=register_default_agents(AgentRegistry()))
+    result = await orchestrator.execute(
+        project_id="proj_autoroute",
+        project_path=str(tmp_path),
+        instruction="Analyze project structure only",
+        requested_agents=None,
+        parameters={"auto_route": True},
+    )
+    assert result["routing_reason"] == "capability_keyword_routing"
+    assert "project_analysis" in result["agent_outputs"]
+    assert "devops" not in result["agent_outputs"]
+    assert "documentation" not in result["agent_outputs"]
+    assert any(e["event"] == "workflow_started" for e in result["execution_logs"])
+    assert any(e["event"] == "workflow_completed" for e in result["execution_logs"])
 
 
 async def test_langgraph_orchestrator_end_to_end(tmp_path: Path) -> None:
@@ -60,3 +514,4 @@ async def test_langgraph_orchestrator_end_to_end(tmp_path: Path) -> None:
     assert "code_analysis" in result["agent_outputs"]
     assert result["agent_outputs"]["project_analysis"]["status"] == AgentStatus.COMPLETED.value
     assert result["agent_outputs"]["code_analysis"]["evaluation"]["contract_valid"] is True
+    assert result["evaluation_summary"]["agents_executed"] == len(result["agent_outputs"])

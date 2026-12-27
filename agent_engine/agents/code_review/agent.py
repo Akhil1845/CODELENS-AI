@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from agent_engine.agents.base_specialist import upstream_error_message, upstream_output
 from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolbox
 from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
 from shared.enums import AgentStatus
@@ -24,19 +25,27 @@ class CodeReviewAgent(BaseAgent):
         return self._descriptor
 
     async def run(self, agent_input: AgentInput) -> AgentOutput:
-        code_out = agent_input.context.get("agent_outputs", {}).get("code_analysis", {})
+        code_out = upstream_output(agent_input, "code_analysis")
+        upstream_err = upstream_error_message(agent_input, "code_analysis")
+        rag_err = upstream_error_message(agent_input, "rag_discovery")
+        errors = [err for err in (upstream_err, rag_err) if err]
+
         review_findings = [
-            f for f in code_out.get("findings", []) if f.get("category") in {"code_review", "code_quality"}
+            f
+            for f in code_out.get("findings", [])
+            if isinstance(f, dict) and f.get("category") in {"code_review", "code_quality"}
         ]
         retrieval = self.toolbox.knowledge.retrieve_context(
             agent_input.project_id,
             agent_input.instruction or "main application entry point and error handling",
             top_k=3,
         )
+        status = AgentStatus.PARTIALLY_COMPLETED if errors else AgentStatus.COMPLETED
         return AgentOutput(
             agent_id=self.descriptor.agent_id,
-            status=AgentStatus.COMPLETED,
+            status=status,
             project_id=agent_input.project_id,
+            errors=errors,
             summary=(
                 f"Reviewed code with {len(review_findings)} AST quality/complexity finding(s) and "
                 f"{len(retrieval.citations)} grounded RAG citation(s)."
@@ -45,4 +54,5 @@ class CodeReviewAgent(BaseAgent):
                 "review_findings": review_findings,
                 "citations": [c.model_dump(mode="json") for c in retrieval.citations],
             },
+            metadata={"warnings": list(retrieval.warnings)} if retrieval.warnings else {},
         )
