@@ -23,6 +23,12 @@ _URL_USERINFO_RE = re.compile(
 _INCOMPLETE_PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*"
 )
+# 3. Groq API keys (not currently covered by shared redact_secrets()).
+_GROQ_KEY_RE = re.compile(r"\bgsk_[A-Za-z0-9]{16,}\b")
+# 4. OpenAI project/service-account keys (not covered by shared redact_secrets()).
+_OPENAI_PREFIXED_KEY_RE = re.compile(
+    r"(?<![A-Za-z0-9])sk-(?:proj|svcacct)-[A-Za-z0-9_-]{12,}"
+)
 
 
 def normalize_line_number(line_number: int | None) -> int | None:
@@ -51,6 +57,8 @@ def sanitize_snippet(snippet: str | None, *, max_length: int = 220) -> str | Non
         return None
     # Redact all forms before slicing so credentials crossing max_length cannot leak.
     redacted = _URL_USERINFO_RE.sub(r"\1[REDACTED]@\3", stripped)
+    redacted = _OPENAI_PREFIXED_KEY_RE.sub("[REDACTED_OPENAI_KEY]", redacted)
+    redacted = _GROQ_KEY_RE.sub("[REDACTED_GROQ_KEY]", redacted)
     redacted = redact_secrets(redacted)
     redacted = _INCOMPLETE_PRIVATE_KEY_RE.sub("[REDACTED_PRIVATE_KEY]", redacted)
     return redacted[:max_length]
