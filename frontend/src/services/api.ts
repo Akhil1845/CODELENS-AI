@@ -108,12 +108,57 @@ export const codelensApi = {
     return data;
   },
 
-  executeCode: async (payload: { project_id: string; code: string }) => {
+  executeCode: async (payload: { project_id: string; code: string; language?: string }) => {
     const { data } = await apiClient.post("/code/execute", {
       project_id: payload.project_id,
-      language: "python",
+      language: payload.language || "python",
       code: payload.code,
     });
+    return data;
+  },
+
+  traceCode: async (payload: { project_id: string; code: string; language?: string }) => {
+    const { data } = await apiClient.post("/code/trace", {
+      project_id: payload.project_id,
+      language: payload.language || "python",
+      code: payload.code,
+    });
+    return data;
+  },
+
+  reproduceBug: async (payload: {
+    project_id: string;
+    bug_description: string;
+    reproduction_code?: string;
+    expected_output?: string;
+  }) => {
+    const { data } = await apiClient.post("/debugging/reproduce", payload);
+    return data;
+  },
+
+  proposePatch: async (payload: {
+    project_id: string;
+    file_path: string;
+    proposed_content: string;
+    reason: string;
+  }) => {
+    const { data } = await apiClient.post("/debugging/patches/propose", payload);
+    return data;
+  },
+
+  applyPatch: async (patchId: string, projectId: string, approved: boolean) => {
+    const { data } = await apiClient.post(`/debugging/patches/${encodeURIComponent(patchId)}/apply`, {
+      project_id: projectId,
+      approved,
+    });
+    return data;
+  },
+
+  rollbackPatch: async (patchId: string, projectId: string) => {
+    const { data } = await apiClient.post(
+      `/debugging/patches/${encodeURIComponent(patchId)}/rollback`,
+      { project_id: projectId, approved: true }
+    );
     return data;
   },
 
@@ -124,6 +169,13 @@ export const codelensApi = {
 
   scanSecurity: async (projectId: string): Promise<SecurityScanReport> => {
     const { data } = await apiClient.post<SecurityScanReport>("/security/scan", {
+      project_id: projectId,
+    });
+    return data;
+  },
+
+  generateSbom: async (projectId: string) => {
+    const { data } = await apiClient.post("/security/sbom", {
       project_id: projectId,
     });
     return data;

@@ -11,6 +11,7 @@ from backend.app.dependencies.auth import get_accessible_project, get_current_us
 from backend.app.models.entities import User
 from backend.app.schemas.api import DebugTraceRequest, DebugTraceResponse
 from backend.app.services.orchestration_bridge import resolve_project_workspace
+from code_engine.debugger.patch_manager import apply_approved_patch, propose_patch, rollback_patch
 from code_engine.debugger.trace_parser import parse_stack_trace
 from code_engine.service import get_code_engine
 from shared.enums import EvidenceStatus
@@ -65,4 +66,72 @@ def reproduce_bug(
         reproduction_code=payload.reproduction_code,
         entrypoint=payload.entrypoint,
         expected_output=payload.expected_output,
+    )
+
+
+class ProposePatchRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=128)
+    file_path: str = Field(min_length=1, max_length=500)
+    proposed_content: str = Field(max_length=200000)
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class ApplyPatchRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=128)
+    approved: bool = False
+
+
+@router.post("/patches/propose", response_model=dict)
+def propose_code_patch(
+    payload: ProposePatchRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    project = get_accessible_project(
+        db, payload.project_id, current_user, require_write=True
+    )
+    workspace = resolve_project_workspace(project)
+    return propose_patch(
+        project_id=project.id,
+        project_path=workspace,
+        file_path=payload.file_path,
+        proposed_content=payload.proposed_content,
+        reason=payload.reason,
+    )
+
+
+@router.post("/patches/{patch_id}/apply", response_model=dict)
+def apply_code_patch(
+    patch_id: str,
+    payload: ApplyPatchRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    project = get_accessible_project(
+        db, payload.project_id, current_user, require_write=True
+    )
+    workspace = resolve_project_workspace(project)
+    return apply_approved_patch(
+        patch_id=patch_id,
+        project_id=project.id,
+        project_path=workspace,
+        approved=payload.approved,
+    )
+
+
+@router.post("/patches/{patch_id}/rollback", response_model=dict)
+def rollback_code_patch(
+    patch_id: str,
+    payload: ApplyPatchRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    project = get_accessible_project(
+        db, payload.project_id, current_user, require_write=True
+    )
+    workspace = resolve_project_workspace(project)
+    return rollback_patch(
+        patch_id=patch_id,
+        project_id=project.id,
+        project_path=workspace,
     )

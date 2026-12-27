@@ -6,6 +6,7 @@ import hashlib
 from collections import defaultdict
 from pathlib import Path
 
+from code_engine.ast.polyglot import is_supported_polyglot_file, parse_polyglot_symbols
 from code_engine.ast.python_ast import parse_python_ast
 from code_engine.code_review.reviewer import review_symbols_and_ast
 from code_engine.refactoring.suggester import build_refactoring_suggestions
@@ -81,14 +82,21 @@ def analyze_workspace_code(project_id: str, project_path: Path | str) -> CodeAna
     findings: list[Finding] = []
     errors: list[str] = []
 
-    for item in sorted(root.rglob("*.py")):
+    for item in sorted(root.rglob("*")):
         if not item.is_file() or item.is_symlink():
             continue
         if any(part in IGNORED_DIRECTORIES for part in item.parts):
             continue
+        suffix = item.suffix.lower()
+        if suffix != ".py" and not is_supported_polyglot_file(suffix):
+            continue
         rel = item.relative_to(root).as_posix()
         text = item.read_text(encoding="utf-8", errors="replace")
         py_files.append((rel, text))
+
+        if suffix != ".py":
+            all_symbols.extend(parse_polyglot_symbols(rel, text, suffix))
+            continue
 
         ast_res = parse_python_ast(rel, text)
         if ast_res.syntax_error:

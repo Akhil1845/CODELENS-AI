@@ -45,3 +45,18 @@ def test_generate_project_sbom_from_manifests(tmp_path: Path) -> None:
     assert sbom["component_count"] == 4
     names = {c["name"] for c in sbom["components"]}
     assert {"fastapi", "pytest", "react", "vitest"} <= names
+
+
+
+def test_sbom_parses_pyproject_and_package_lock(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\ndependencies = ["httpx>=0.27.0"]\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "package-lock.json").write_text(
+        '{"packages": {"": {"version": "1.0.0"}, "node_modules/lucide-react": {"version": "0.460.0"}}}',
+        encoding="utf-8",
+    )
+    sbom = SecurityQAService().generate_sbom("proj_sbom_lock", tmp_path)
+    names = {c["name"] for c in sbom["components"]}
+    assert {"httpx", "lucide-react"} <= names

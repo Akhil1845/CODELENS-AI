@@ -91,3 +91,68 @@ def test_python_trace_harness_and_bug_reproducer(tmp_path: Path) -> None:
     assert repro["status"] == EvidenceStatus.RUNTIME_VERIFIED.value
     assert repro["exception_type"] == "ZeroDivisionError"
     assert "def test_reproduced_bug" in (repro["minimal_test_draft"] or "")
+
+
+
+def test_polyglot_ast_and_patch_approval_lifecycle(tmp_path: Path) -> None:
+    from code_engine.ast.polyglot import parse_polyglot_symbols
+    from code_engine.debugger.patch_manager import (
+        apply_approved_patch,
+        propose_patch,
+        rollback_patch,
+    )
+    from shared.exceptions import SecurityBoundaryError
+
+    ts_syms = parse_polyglot_symbols(
+        "app.ts",
+        "export async function fetchItems(flag: boolean) {\n  if (flag) { return 1; }\n  return 0;\n}\n",
+        ".ts",
+    )
+    assert any(s.name == "fetchItems" and s.complexity >= 2 for s in ts_syms)
+
+    java_syms = parse_polyglot_symbols(
+        "Main.java",
+        "public class Main {\n  public static int add(int a, int b) {\n    return a + b;\n  }\n}\n",
+        ".java",
+    )
+    assert any(s.name == "Main" for s in java_syms)
+    assert any(s.name == "add" for s in java_syms)
+
+    target = tmp_path / "calc.py"
+    target.write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    proposal = propose_patch(
+        project_id="proj_patch_1",
+        project_path=tmp_path,
+        file_path="calc.py",
+        proposed_content="def add(a, b):\n    return a + b\n",
+        reason="Fix addition operator",
+    )
+    assert "+    return a + b" in proposal["diff"]
+
+    try:
+        apply_approved_patch(
+            patch_id=proposal["patch_id"],
+            project_id="proj_patch_1",
+            project_path=tmp_path,
+            approved=False,
+        )
+        raise AssertionError("Expected SecurityBoundaryError when approved=False")
+    except SecurityBoundaryError:
+        pass
+
+    applied = apply_approved_patch(
+        patch_id=proposal["patch_id"],
+        project_id="proj_patch_1",
+        project_path=tmp_path,
+        approved=True,
+    )
+    assert applied["status"] == "applied"
+    assert "a + b" in target.read_text(encoding="utf-8")
+
+    rolled = rollback_patch(
+        patch_id=proposal["patch_id"],
+        project_id="proj_patch_1",
+        project_path=tmp_path,
+    )
+    assert rolled["status"] == "rolled_back"
+    assert "a - b" in target.read_text(encoding="utf-8")
