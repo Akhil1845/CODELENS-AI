@@ -35,6 +35,7 @@ Frontend UI: `http://localhost:5173`
 - [RAG Architecture](docs/architecture/RAG_ARCHITECTURE.md)
 - [API Contracts](docs/integration/API_CONTRACTS.md)
 - [Integration Guide](docs/integration/INTEGRATION_GUIDE.md)
+- [Backend Startup and Database Guide](backend/README.md)
 - [Member Responsibilities](docs/team/MEMBER_RESPONSIBILITIES.md)
 - [Development Rules](docs/team/DEVELOPMENT_RULES.md)
 - [Local Setup Guide](docs/development/LOCAL_SETUP.md)

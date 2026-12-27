@@ -4,12 +4,20 @@ from __future__ import annotations
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.app.core.security import decode_access_token
 from backend.app.database.session import get_db
-from backend.app.models.entities import User
+from backend.app.models.entities import (
+    Organization,
+    OrganizationMembership,
+    Project,
+    ProjectMember,
+    User,
+)
 from shared.enums import UserRole
+from shared.utilities import validate_project_id
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -68,3 +76,132 @@ def require_roles(*allowed_roles: UserRole):
         return user
 
     return _checker
+
+
+def get_accessible_project(
+    db: Session,
+    project_id: str,
+    user: User,
+    *,
+    require_write: bool = False,
+    require_manage: bool = False,
+) -> Project:
+    """Return a project only when the user has membership and the requested access level."""
+    pid = validate_project_id(project_id)
+    project = db.query(Project).filter(Project.id == pid).first()
+    if not project:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+
+    if user.role == UserRole.ADMIN.value or project.owner_id == user.id:
+        return project
+
+    manager_roles = {
+        UserRole.ADMIN.value,
+        UserRole.OWNER.value,
+        UserRole.MAINTAINER.value,
+    }
+    project_membership = (
+        db.query(ProjectMember)
+        .filter(ProjectMember.project_id == project.id, ProjectMember.user_id == user.id)
+        .first()
+    )
+    if project_membership:
+        if require_manage and project_membership.role in manager_roles:
+            return project
+        if not require_manage and (
+            not require_write or project_membership.role != UserRole.VIEWER.value
+        ):
+            return project
+
+    organization_membership = None
+    if project.organization_id:
+        organization_membership = (
+            db.query(OrganizationMembership)
+            .filter(
+                OrganizationMembership.organization_id == project.organization_id,
+                OrganizationMembership.user_id == user.id,
+            )
+            .first()
+        )
+    legacy_org_member = (
+        project.organization_id is not None
+        and project.organization_id == user.organization_id
+    )
+    role = (
+        organization_membership.role
+        if organization_membership
+        else user.role if legacy_org_member else None
+    )
+    if role and require_manage and role in manager_roles:
+        return project
+    if role and not require_manage and (
+        not require_write or role != UserRole.VIEWER.value
+    ):
+        return project
+
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Project not found.")
+
+
+def list_accessible_projects(db: Session, user: User, *, limit: int = 100) -> list[Project]:
+    """List projects visible to a user without exposing projects from other tenants."""
+    query = db.query(Project)
+    if user.role != UserRole.ADMIN.value:
+        clauses = [
+            Project.owner_id == user.id,
+            Project.id.in_(
+                db.query(ProjectMember.project_id).filter(ProjectMember.user_id == user.id)
+            ),
+            Project.id.in_(
+                db.query(Project.id)
+                .join(
+                    OrganizationMembership,
+                    Project.organization_id == OrganizationMembership.organization_id,
+                )
+                .filter(OrganizationMembership.user_id == user.id)
+            ),
+        ]
+        if user.organization_id:
+            clauses.append(Project.organization_id == user.organization_id)
+        query = query.filter(or_(*clauses))
+    return query.order_by(Project.created_at.desc()).limit(limit).all()
+
+
+def get_organization_role(db: Session, organization_id: str, user: User) -> str | None:
+    """Return the user's organization role, retaining legacy single-org membership."""
+    if user.role == UserRole.ADMIN.value:
+        return UserRole.ADMIN.value
+    membership = (
+        db.query(OrganizationMembership)
+        .filter(
+            OrganizationMembership.organization_id == organization_id,
+            OrganizationMembership.user_id == user.id,
+        )
+        .first()
+    )
+    if membership:
+        return membership.role
+    if user.organization_id == organization_id:
+        return user.role
+    return None
+
+
+def get_accessible_organization(
+    db: Session,
+    organization_id: str,
+    user: User,
+    *,
+    require_manage: bool = False,
+) -> Organization:
+    organization = (
+        db.query(Organization).filter(Organization.id == organization_id).first()
+    )
+    role = get_organization_role(db, organization_id, user)
+    if not organization or not role:
+        raise HTTPException(status_code=404, detail="Organization not found.")
+    if require_manage and role not in {
+        UserRole.ADMIN.value,
+        UserRole.OWNER.value,
+        UserRole.MAINTAINER.value,
+    }:
+        raise HTTPException(status_code=404, detail="Organization not found.")
+    return organization

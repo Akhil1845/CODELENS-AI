@@ -9,8 +9,8 @@ from agent_engine.model_router.router import get_model_router
 from agent_engine.orchestrator.graph import get_orchestrator
 from agent_engine.registry.registry import get_agent_registry
 from backend.app.database.session import get_db
-from backend.app.dependencies.services import get_project_service
-from backend.app.projects.service import ProjectService
+from backend.app.dependencies.auth import get_accessible_project, get_current_user
+from backend.app.models.entities import User
 from backend.app.schemas.api import AgentRunRequest, AgentRunResponse
 from backend.app.services.orchestration_bridge import (
     BackendModuleCoordinator,
@@ -36,10 +36,12 @@ async def list_model_providers() -> dict:
 @router.post("/run", response_model=AgentRunResponse)
 async def run_agent_workflow(
     payload: AgentRunRequest,
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    project_service: ProjectService = Depends(get_project_service),
 ) -> AgentRunResponse:
-    project = project_service.get_project(db, payload.project_id)
+    project = get_accessible_project(
+        db, payload.project_id, current_user, require_write=True
+    )
     workspace = resolve_project_workspace(project)
     orchestrator = get_orchestrator()
     result = await orchestrator.execute(
