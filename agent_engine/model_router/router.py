@@ -110,6 +110,7 @@ class ModelRouter:
 
         errors: list[str] = []
         attempts: list[dict[str, Any]] = []
+        preferred_error_type: str | None = None
         last_error_type = "unreachable"
 
         for pname in order:
@@ -119,9 +120,17 @@ class ModelRouter:
                 errors.append(msg)
                 self._error_counter[pname] += 1
                 self._last_errors[pname] = msg
-                last_error_type = "unknown_provider"
+                err_type = "unknown_provider"
+                last_error_type = err_type
+                if pname == preferred:
+                    preferred_error_type = err_type
                 attempts.append(
-                    {"provider": pname, "model": target_model, "error_type": last_error_type, "error": msg}
+                    {
+                        "provider": pname,
+                        "model": target_model if pname == preferred else None,
+                        "error_type": err_type,
+                        "error": msg,
+                    }
                 )
                 if not allow_fallback:
                     break
@@ -132,12 +141,15 @@ class ModelRouter:
                 errors.append(msg)
                 self._error_counter[pname] += 1
                 self._last_errors[pname] = msg
-                last_error_type = "not_configured"
+                err_type = "not_configured"
+                last_error_type = err_type
+                if pname == preferred:
+                    preferred_error_type = err_type
                 attempts.append(
                     {
                         "provider": pname,
                         "model": target_model if pname == preferred else adapter.default_model,
-                        "error_type": last_error_type,
+                        "error_type": err_type,
                         "error": msg,
                     }
                 )
@@ -179,6 +191,8 @@ class ModelRouter:
             self._error_counter[pname] += 1
             self._last_errors[pname] = err_msg
             last_error_type = err_type
+            if pname == preferred:
+                preferred_error_type = err_type
             attempts.append(
                 {
                     "provider": pname,
@@ -195,7 +209,7 @@ class ModelRouter:
             "available": False,
             "provider": preferred,
             "model": target_model,
-            "error_type": last_error_type,
+            "error_type": preferred_error_type or last_error_type,
             "error": "; ".join(errors),
             "attempts": attempts,
         }
