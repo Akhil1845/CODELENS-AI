@@ -231,6 +231,72 @@ export const codelensApi = {
     return data;
   },
 
+  detectDeploymentApp: async (projectId: string) => {
+    const { data } = await apiClient.post("/deployment/detect", { project_id: projectId });
+    return data;
+  },
+
+  generateDockerConfigs: async (projectId: string) => {
+    const { data } = await apiClient.post("/deployment/docker/generate", {
+      project_id: projectId,
+      include_dockerfile: true,
+      include_compose: true,
+    });
+    return data;
+  },
+
+  generateProviderConfig: async (payload: {
+    project_id: string;
+    provider: string;
+    environment: string;
+  }) => {
+    const { data } = await apiClient.post("/deployment/config/generate", payload);
+    return data;
+  },
+
+  validateDeploymentPreflight: async (payload: {
+    project_id: string;
+    environment: string;
+    build_command?: string;
+  }) => {
+    const { data } = await apiClient.post("/deployment/validate", payload);
+    return data;
+  },
+
+  getDeploymentHistory: async (projectId: string) => {
+    const { data } = await apiClient.get(`/deployment/history/${encodeURIComponent(projectId)}`);
+    return data;
+  },
+
+  prepareRollback: async (payload: {
+    project_id: string;
+    target_revision: string;
+    environment: string;
+  }): Promise<DevOpsActionProposal> => {
+    const { data } = await apiClient.post<DevOpsActionProposal>(
+      "/deployment/rollback/prepare",
+      payload
+    );
+    return data;
+  },
+
+  runBrowserTest: async (payload: { project_id: string; target_url: string }) => {
+    const { data } = await apiClient.post("/deployment/browser-test", payload);
+    return data;
+  },
+
+  inspectWorkflows: async (projectId: string) => {
+    const { data } = await apiClient.post("/github/workflows/inspect", {
+      project_id: projectId,
+    });
+    return data;
+  },
+
+  analyzeCiLogs: async (payload: { project_id: string; log_text: string; job_name?: string }) => {
+    const { data } = await apiClient.post("/github/logs/analyze", payload);
+    return data;
+  },
+
   login: async (payload: { email: string; password: string }) => {
     const { data } = await apiClient.post("/auth/login", payload);
     return data;
