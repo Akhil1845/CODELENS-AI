@@ -111,23 +111,25 @@ class CentralOrchestrator:
         ]
 
     def _parallel_targets(self, plan: list[str], executed: set[str]) -> list[str]:
-        targets = [aid for aid in PARALLEL_SPECIALISTS if aid in plan and aid not in executed]
+        candidates = [
+            aid for aid in PARALLEL_SPECIALISTS if aid in plan and aid not in executed
+        ]
         for aid in plan:
             if aid in _BUILTIN_STAGE_AGENTS or aid in executed:
                 continue
+            if self.registry.get(aid).descriptor.supports_parallel:
+                candidates.append(aid)
+
+        targets: list[str] = []
+        for aid in candidates:
             descriptor = self.registry.get(aid).descriptor
             deps_in_plan = [dep for dep in descriptor.depends_on if dep in plan]
-            if descriptor.supports_parallel and all(dep in executed for dep in deps_in_plan):
+            if all(dep in executed for dep in deps_in_plan):
                 targets.append(aid)
         return targets
 
     def _has_dependent_targets(self, plan: list[str], executed: set[str]) -> bool:
-        for aid in plan:
-            if aid in executed:
-                continue
-            if aid in DEPENDENT_SPECIALISTS or aid not in _BUILTIN_STAGE_AGENTS:
-                return True
-        return False
+        return any(aid not in executed for aid in plan)
 
     def _next_stage_after_discovery(self, state: WorkflowState) -> str:
         plan = state.get("execution_plan", [])
