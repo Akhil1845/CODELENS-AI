@@ -549,3 +549,114 @@ async def test_model_router_preserves_preferred_error_type_on_fallback_failure()
     ]
 
 
+class _CustomExecuteAgent(_StubAgent):
+    """Agent overriding execute() without populating metadata provenance."""
+
+    async def execute(self, agent_input: AgentInput) -> AgentOutput:
+        return AgentOutput(
+            agent_id=self.descriptor.agent_id,
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            summary="Executed custom override.",
+        )
+
+
+async def test_custom_execute_metadata_builtin_deps_rag_partial_and_wall_clock() -> None:
+    order: list[str] = []
+
+    async def _sleep_worker(agent_input: AgentInput, name: str, delay: float) -> AgentOutput:
+        order.append(f"start:{name}")
+        await asyncio.sleep(delay)
+        order.append(f"end:{name}")
+        return AgentOutput(
+            agent_id=name,
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            summary=f"Done {name}.",
+        )
+
+    async def _proj(agent_input: AgentInput) -> AgentOutput:
+        return AgentOutput(
+            agent_id="project_analysis",
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            summary="Analyzed.",
+        )
+
+    async def _rag_partial(agent_input: AgentInput) -> AgentOutput:
+        return AgentOutput(
+            agent_id="rag_discovery",
+            status=AgentStatus.PARTIALLY_COMPLETED,
+            project_id=agent_input.project_id,
+            errors=["1 file skipped"],
+            summary="Partially indexed.",
+            artifacts={"indexing_summary": {"indexed_files": 2}},
+        )
+
+    async def _sec(agent_input: AgentInput) -> AgentOutput:
+        return await _sleep_worker(agent_input, "security", 0.15)
+
+    async def _test(agent_input: AgentInput) -> AgentOutput:
+        return await _sleep_worker(agent_input, "testing", 0.15)
+
+    async def _code(agent_input: AgentInput) -> AgentOutput:
+        order.append("run:code_analysis")
+        return AgentOutput(
+            agent_id="code_analysis",
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            summary="Ran after security.",
+        )
+
+    registry = AgentRegistry()
+    registry.register(_StubAgent("project_analysis", fn=_proj))
+    registry.register(_StubAgent("rag_discovery", depends_on=["project_analysis"], fn=_rag_partial))
+    registry.register(
+        _StubAgent("security", depends_on=["project_analysis"], supports_parallel=True, fn=_sec)
+    )
+    registry.register(
+        _StubAgent("testing", depends_on=["project_analysis"], supports_parallel=True, fn=_test)
+    )
+    # Built-in parallel specialist depending on another built-in parallel specialist.
+    registry.register(
+        _StubAgent(
+            "code_analysis",
+            depends_on=["project_analysis", "security"],
+            supports_parallel=True,
+            fn=_code,
+        )
+    )
+    registry.register(
+        _CustomExecuteAgent("custom_exec", supports_parallel=True, owner_module="custom_mod")
+    )
+
+    orchestrator = CentralOrchestrator(registry=registry)
+    result = await orchestrator.execute(
+        project_id="proj_edge_cases",
+        project_path=None,
+        instruction="Verify edge cases",
+        requested_agents=[
+            "project_analysis",
+            "rag_discovery",
+            "security",
+            "testing",
+            "code_analysis",
+            "custom_exec",
+        ],
+    )
+
+    # Built-in dependency respected (code_analysis waited for security).
+    assert order.index("end:security") < order.index("run:code_analysis")
+    # Partial RAG indexing with indexed_files > 0 sets rag_indexed=True.
+    assert result["rag_indexed"] is True
+    # Custom execute() override still receives metadata provenance from orchestrator.
+    custom_meta = result["agent_outputs"]["custom_exec"]["metadata"]
+    assert custom_meta["task_id"] == result["task_id"]
+    assert custom_meta["correlation_id"] == result["task_id"]
+    assert custom_meta["owner_module"] == "custom_mod"
+    # Wall-clock duration reflects parallel overlap (less than sum of 0.15s + 0.15s).
+    sum_agent_times = sum(out["execution_time"] for out in result["agent_outputs"].values())
+    assert result["total_execution_time"] < sum_agent_times
+    assert result["evaluation_summary"]["total_execution_time"] == result["total_execution_time"]
+
+
