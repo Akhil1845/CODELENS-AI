@@ -522,3 +522,30 @@ async def test_langgraph_orchestrator_end_to_end(tmp_path: Path) -> None:
     assert result["agent_outputs"]["devops"]["metadata"]["requires_approval"] is True
 
 
+async def test_model_router_preserves_preferred_error_type_on_fallback_failure() -> None:
+    ollama = _FakeProviderAdapter(
+        "ollama",
+        configured=True,
+        default_model="llama3.2",
+        response=build_error_response(
+            provider="ollama",
+            model="llama3.2",
+            error="connection refused",
+            error_type="unreachable",
+        ),
+    )
+    openai = _FakeProviderAdapter("openai", configured=False, default_model="gpt-4o-mini")
+    anthropic = _FakeProviderAdapter("anthropic", configured=False, default_model="claude-test")
+    router = ModelRouter(adapters=[ollama, openai, anthropic], default_provider="ollama")
+
+    res = await router.generate("hello", provider="ollama", allow_fallback=True)
+    assert res["available"] is False
+    assert res["provider"] == "ollama"
+    assert res["error_type"] == "unreachable"
+    assert [(a["provider"], a["error_type"]) for a in res["attempts"]] == [
+        ("ollama", "unreachable"),
+        ("openai", "not_configured"),
+        ("anthropic", "not_configured"),
+    ]
+
+
