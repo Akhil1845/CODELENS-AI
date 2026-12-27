@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 import uuid
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any
 
@@ -612,10 +613,18 @@ class CentralOrchestrator:
         else:
             overall = AgentStatus.PARTIALLY_COMPLETED
 
-        total_elapsed = round(
-            sum(float(out.get("execution_time", 0.0)) for out in evaluated_outputs.values()), 4
-        )
-        completed_at = utc_iso_now()
+        completed_dt = datetime.now(UTC)
+        completed_at = completed_dt.isoformat()
+        started_raw = state.get("started_at")
+        if started_raw:
+            started_dt = datetime.fromisoformat(started_raw)
+            if started_dt.tzinfo is None:
+                started_dt = started_dt.replace(tzinfo=UTC)
+            total_elapsed = round(max(0.0, (completed_dt - started_dt).total_seconds()), 4)
+        else:
+            total_elapsed = round(
+                sum(float(out.get("execution_time", 0.0)) for out in evaluated_outputs.values()), 4
+            )
         evaluation_summary = evaluate_workflow(
             evaluated_outputs,
             logs,
