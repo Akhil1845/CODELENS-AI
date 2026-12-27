@@ -8,9 +8,12 @@ import {
 } from '../types';
 import { STATIC_SERVICES } from '../constants/product';
 import {
+  ApiError,
   checkHealth,
   createProject,
+  fetchCurrentUser,
   fetchProjects,
+  getAuthToken,
   logoutRequest,
 } from '../services/api';
 
@@ -92,6 +95,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshProjects = useCallback(async () => {
+    if (!getAuthToken()) {
+      setProjects([]);
+      setProjectsError(null);
+      setProjectsLoading(false);
+      return;
+    }
     setProjectsLoading(true);
     setProjectsError(null);
     try {
@@ -99,7 +108,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setProjects(list);
     } catch (err) {
       setProjects([]);
-      setProjectsError(err instanceof Error ? err.message : "Can't reach server");
+      if (err instanceof ApiError && err.kind === 'unauthorized') {
+        setProjectsError(null);
+      } else {
+        setProjectsError(err instanceof Error ? err.message : "Can't reach server");
+      }
     } finally {
       setProjectsLoading(false);
     }
@@ -116,8 +129,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     void refreshHealth();
-    void refreshProjects();
+    void (async () => {
+      try {
+        const currentUser = await fetchCurrentUser();
+        if (currentUser) {
+          setUser(currentUser);
+        }
+      } catch {
+        // Ignore session hydration failure when backend is unreachable
+      } finally {
+        await refreshProjects();
+      }
+    })();
   }, [refreshHealth, refreshProjects]);
+
+  useEffect(() => {
+    if (user) {
+      void refreshProjects();
+    }
+  }, [user, refreshProjects]);
 
   const openSignInDialog = useCallback((tab: AuthTabMode = 'signin') => {
     setAuthTab(tab);
@@ -127,6 +157,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const signOut = useCallback(async () => {
     await logoutRequest();
     setUser(null);
+    setProjects([]);
     setAccountMenuOpen(false);
   }, []);
 

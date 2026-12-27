@@ -3,7 +3,56 @@ import { useNavigate } from 'react-router-dom';
 import { X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { AuthTabMode } from '../types';
-import { ApiError, loginRequest, registerRequest } from '../services/api';
+import {
+  ApiError,
+  getGoogleAuthConfig,
+  googleSignInRequest,
+  loginRequest,
+  registerRequest,
+  requestPasswordReset,
+} from '../services/api';
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        id?: {
+          initialize: (config: {
+            client_id: string;
+            nonce?: string;
+            callback: (response: { credential?: string }) => void;
+          }) => void;
+          prompt: () => void;
+        };
+      };
+    };
+  }
+}
+
+function loadGoogleIdentityScript(): Promise<void> {
+  if (window.google?.accounts?.id) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://accounts.google.com/gsi/client"]'
+    );
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => reject(new Error('Failed to load Google Sign-In')), {
+        once: true,
+      });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('Failed to load Google Sign-In'));
+    document.head.appendChild(script);
+  });
+}
 import { ServerUnreachable } from './ServerUnreachable';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -196,16 +245,96 @@ export function AuthDialog() {
     }
   };
 
-  // TODO: Wire up Google OAuth once the backend auth provider is implemented.
-  const handleGoogleSignIn = () => {
+  const handleGoogleSignIn = async () => {
     setFormError(null);
-    setNotice('Continue with Google is not yet available. Please sign in with email for now.');
+    setNotice(null);
+    setServerUnreachable(false);
+    setIsSubmitting(true);
+    try {
+      const config = await getGoogleAuthConfig();
+      if (!config.enabled || !config.client_id || !config.nonce) {
+        setNotice(
+          'Google Sign-In is not configured on the backend yet. Set GOOGLE_OAUTH_CLIENT_ID in .env.'
+        );
+        return;
+      }
+
+      const nonce = config.nonce;
+      await loadGoogleIdentityScript();
+      const gsi = window.google?.accounts?.id;
+      if (!gsi) {
+        setFormError('Google Sign-In SDK did not initialize.');
+        return;
+      }
+
+      gsi.initialize({
+        client_id: config.client_id,
+        nonce,
+        callback: async (response) => {
+          if (!response.credential) {
+            setFormError('Google Sign-In did not return a credential.');
+            return;
+          }
+          setIsSubmitting(true);
+          try {
+            const signedInUser = await googleSignInRequest(response.credential, nonce);
+            setUser(signedInUser);
+            setAuthDialogOpen(false);
+            setAccountMenuOpen(false);
+            navigate('/dashboard');
+          } catch (err) {
+            if (err instanceof ApiError && err.kind === 'unreachable') {
+              setServerUnreachable(true);
+            } else if (err instanceof Error) {
+              setFormError(err.message);
+            } else {
+              setFormError("Can't reach server");
+            }
+          } finally {
+            setIsSubmitting(false);
+          }
+        },
+      });
+      gsi.prompt();
+    } catch (err) {
+      if (err instanceof ApiError && err.kind === 'unreachable') {
+        setServerUnreachable(true);
+      } else if (err instanceof Error) {
+        setFormError(err.message);
+      } else {
+        setFormError("Can't reach server");
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  // TODO: Wire up password reset flow once the backend endpoint is implemented.
-  const handleForgotPassword = () => {
+  const handleForgotPassword = async () => {
     setFormError(null);
-    setNotice('Password reset is not yet available. Please contact your administrator.');
+    setNotice(null);
+    setServerUnreachable(false);
+
+    const trimmedEmail = signinEmail.trim();
+    if (!trimmedEmail || !EMAIL_PATTERN.test(trimmedEmail)) {
+      setErrSigninEmail('Enter your account email first to receive a reset link.');
+      return;
+    }
+    setErrSigninEmail(null);
+    setIsSubmitting(true);
+    try {
+      const res = await requestPasswordReset(trimmedEmail);
+      setNotice(res.message);
+    } catch (err) {
+      if (err instanceof ApiError && err.kind === 'unreachable') {
+        setServerUnreachable(true);
+      } else if (err instanceof Error) {
+        setFormError(err.message);
+      } else {
+        setFormError("Can't reach server");
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (

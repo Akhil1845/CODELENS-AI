@@ -46,6 +46,8 @@ export function GeneratorPage() {
     } catch (err) {
       if (err instanceof ApiError && err.kind === 'unreachable') {
         setGenUnreachable(true);
+      } else if (err instanceof ApiError && err.kind === 'not_implemented') {
+        setGenError('Code generator endpoint is not yet implemented on the backend.');
       } else if (err instanceof Error) {
         setGenError(err.message);
       } else {

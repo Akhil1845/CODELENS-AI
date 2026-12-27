@@ -7,6 +7,7 @@ import { DashboardPage } from "@/pages/DashboardPage";
 import { GeneratorPage } from "@/pages/GeneratorPage";
 import { LandingPage } from "@/pages/LandingPage";
 import { ProjectsPage } from "@/pages/ProjectsPage";
+import { ResetPasswordPage } from "@/pages/ResetPasswordPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { ProjectWorkspacePage } from "@/pages/ProjectWorkspacePage";
 
@@ -32,6 +33,7 @@ export function AppRoutes() {
     <Routes>
       <Route element={<StitchRoot />}>
         <Route path="/" element={<LandingPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
         <Route element={<StitchShell />}>
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/projects" element={<ProjectsPage />} />

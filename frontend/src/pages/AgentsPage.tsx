@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { STATIC_AGENTS } from '@/stitch/constants/product';
+import { useApp } from '@/stitch/context/AppContext';
 import { ApiError, fetchAgents, triggerAgentRun } from '@/stitch/services/api';
 import { AgentRuntimeItem } from '@/stitch/types';
 import { StatusIndicator } from '@/stitch/components/StatusIndicator';
 import { ServerUnreachable } from '@/stitch/components/ServerUnreachable';
 
 export function AgentsPage() {
+  const { projects } = useApp();
   const [runtimeMap, setRuntimeMap] = useState<Record<string, AgentRuntimeItem>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -38,7 +40,7 @@ export function AgentsPage() {
     setRunningId(id);
     setRunError(null);
     try {
-      const updated = await triggerAgentRun(id);
+      const updated = await triggerAgentRun(id, projects[0]?.id);
       if (updated) {
         setRuntimeMap((prev) => ({ ...prev, [id]: updated }));
       }

@@ -9,12 +9,34 @@ import {
 } from '../types';
 
 /**
- * Single configurable API client for the existing FastAPI backend under /api/v1/*.
+ * Single configurable API client for the FastAPI backend under /api/v1/*.
  * Configure the base URL via VITE_API_BASE_URL (defaults to "/api/v1").
  */
 export const API_BASE_URL =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') ||
   '/api/v1';
+
+export const AUTH_TOKEN_KEY = 'codelens_token';
+
+export function getAuthToken(): string | null {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string | null): void {
+  try {
+    if (token) {
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
 
 export type ApiErrorKind = 'unreachable' | 'unauthorized' | 'conflict' | 'http' | 'not_implemented';
 
@@ -36,6 +58,10 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
+  const token = getAuthToken();
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
 
   let response: Response;
   try {
@@ -50,22 +76,34 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
 
   const contentType = response.headers.get('content-type') || '';
 
+  let parsedBody: { detail?: unknown; message?: unknown } | null = null;
+  if (!response.ok && contentType.includes('application/json')) {
+    try {
+      parsedBody = (await response.json()) as { detail?: unknown; message?: unknown };
+    } catch {
+      parsedBody = null;
+    }
+  }
+
   if (response.status >= 500) {
+    if (
+      response.status === 503 &&
+      parsedBody &&
+      typeof parsedBody.detail === 'string' &&
+      parsedBody.detail.trim()
+    ) {
+      throw new ApiError(parsedBody.detail, 'http', 503);
+    }
     throw new ApiError("Can't reach server", 'unreachable', response.status);
   }
 
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
-    if (contentType.includes('application/json')) {
-      try {
-        const body = (await response.json()) as { detail?: string; message?: string };
-        if (typeof body.detail === 'string') {
-          message = body.detail;
-        } else if (typeof body.message === 'string') {
-          message = body.message;
-        }
-      } catch {
-        // Keep status message
+    if (parsedBody) {
+      if (typeof parsedBody.detail === 'string') {
+        message = parsedBody.detail;
+      } else if (typeof parsedBody.message === 'string') {
+        message = parsedBody.message;
       }
     }
 
@@ -76,7 +114,7 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
       throw new ApiError(message, 'conflict', 409);
     }
     if (response.status === 404) {
-      throw new ApiError("Can't reach server", 'unreachable', 404);
+      throw new ApiError(message, 'not_implemented', 404);
     }
     throw new ApiError(message, 'http', response.status);
   }
@@ -100,15 +138,15 @@ function normalizeHealthStatus(raw: unknown): HealthStatus {
   const v = raw.toLowerCase();
   if (v === 'healthy' || v === 'ok' || v === 'up' || v === 'connected') return 'Healthy';
   if (v === 'degraded' || v === 'warning') return 'Degraded';
-  if (v === 'offline' || v === 'down' || v === 'error' || v === 'unhealthy') return 'Offline';
+  if (v === 'offline' || v === 'down' || v === 'error' || v === 'unhealthy' || v === 'unavailable') {
+    return 'Offline';
+  }
   return 'Unknown';
 }
 
 /**
  * Checks backend health via GET /api/v1/health.
- * TODO: Confirm the exact response schema from FastAPI /openapi.json.
- * Currently handles either a top-level health status or a per-service map/list without
- * inventing statuses, latencies, or timestamps when fields are absent.
+ * Supports FastAPI's `components` array as well as `services` maps/arrays.
  */
 export async function checkHealth(): Promise<HealthCheckResult> {
   try {
@@ -137,12 +175,30 @@ export async function checkHealth(): Promise<HealthCheckResult> {
     } else if (data && typeof data === 'object') {
       const record = data as Record<string, unknown>;
       const topStatus = normalizeHealthStatus(record.status);
+      const components = Array.isArray(record.components)
+        ? (record.components as Record<string, unknown>[])
+        : null;
       const nestedServices =
         record.services && typeof record.services === 'object'
           ? (record.services as Record<string, unknown>)
           : null;
 
       services = STATIC_SERVICES.map((svc) => {
+        if (components) {
+          const match = components.find((c) => {
+            const name = typeof c.name === 'string' ? c.name.toLowerCase() : '';
+            return name === svc.id || name === svc.name.toLowerCase();
+          });
+          if (match) {
+            return {
+              id: svc.id,
+              name: svc.name,
+              status: normalizeHealthStatus(match.status),
+              lastCheck: typeof record.timestamp === 'string' ? record.timestamp : undefined,
+            };
+          }
+        }
+
         const matchedKey = nestedServices
           ? Object.keys(nestedServices).find(
               (k) => k.toLowerCase() === svc.id || k.toLowerCase() === svc.name.toLowerCase()
@@ -196,22 +252,39 @@ export async function checkHealth(): Promise<HealthCheckResult> {
   }
 }
 
-// TODO: Confirm login endpoint path, request payload, and response schema with FastAPI /openapi.json.
+function mapUserProfile(userObj: Record<string, unknown>, fallbackName = '', fallbackEmail = ''): UserProfile {
+  const email = typeof userObj.email === 'string' ? userObj.email : fallbackEmail;
+  const fullName =
+    typeof userObj.full_name === 'string' && userObj.full_name.trim()
+      ? userObj.full_name
+      : typeof userObj.name === 'string' && userObj.name.trim()
+        ? userObj.name
+        : fallbackName || email;
+  return {
+    name: fullName,
+    email,
+    role: typeof userObj.role === 'string' ? userObj.role : undefined,
+    organization:
+      typeof userObj.organization === 'string'
+        ? userObj.organization
+        : typeof userObj.organization_id === 'string'
+          ? userObj.organization_id
+          : undefined,
+  };
+}
+
 export async function loginRequest(email: string, password: string): Promise<UserProfile> {
   const data = await requestJson<Record<string, unknown>>('/auth/login', {
     method: 'POST',
     body: JSON.stringify({ email, password }),
   });
+  if (typeof data.access_token === 'string' && data.access_token) {
+    setAuthToken(data.access_token);
+  }
   const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
-  return {
-    name: typeof userObj.name === 'string' ? userObj.name : email,
-    email: typeof userObj.email === 'string' ? userObj.email : email,
-    role: typeof userObj.role === 'string' ? userObj.role : undefined,
-    organization: typeof userObj.organization === 'string' ? userObj.organization : undefined,
-  };
+  return mapUserProfile(userObj, email, email);
 }
 
-// TODO: Confirm registration endpoint path, request payload, and response schema with FastAPI /openapi.json.
 export async function registerRequest(payload: {
   name: string;
   email: string;
@@ -219,30 +292,104 @@ export async function registerRequest(payload: {
 }): Promise<UserProfile> {
   const data = await requestJson<Record<string, unknown>>('/auth/register', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      full_name: payload.name,
+      email: payload.email,
+      password: payload.password,
+    }),
   });
+  if (typeof data.access_token === 'string' && data.access_token) {
+    setAuthToken(data.access_token);
+  }
   const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
-  return {
-    name: typeof userObj.name === 'string' ? userObj.name : payload.name,
-    email: typeof userObj.email === 'string' ? userObj.email : payload.email,
-    role: typeof userObj.role === 'string' ? userObj.role : undefined,
-    organization: typeof userObj.organization === 'string' ? userObj.organization : undefined,
-  };
+  return mapUserProfile(userObj, payload.name, payload.email);
 }
 
-// TODO: Confirm logout endpoint path with FastAPI /openapi.json.
-export async function logoutRequest(): Promise<void> {
+export async function fetchCurrentUser(): Promise<UserProfile | null> {
+  if (!getAuthToken()) {
+    return null;
+  }
   try {
-    await fetch(`${API_BASE_URL}/auth/logout`, {
-      method: 'POST',
-      credentials: 'include',
-    });
-  } catch {
-    // Clearing local session state even if backend cannot be reached
+    const data = await requestJson<Record<string, unknown>>('/users/me');
+    return mapUserProfile(data);
+  } catch (err) {
+    if (err instanceof ApiError && err.kind === 'unauthorized') {
+      setAuthToken(null);
+      return null;
+    }
+    throw err;
   }
 }
 
-// TODO: Confirm projects list endpoint path and response schema with FastAPI /openapi.json.
+export interface GoogleAuthConfig {
+  enabled: boolean;
+  client_id?: string | null;
+  nonce?: string | null;
+}
+
+export async function getGoogleAuthConfig(): Promise<GoogleAuthConfig> {
+  return requestJson<GoogleAuthConfig>('/auth/google/config');
+}
+
+export async function googleSignInRequest(credential: string, nonce: string): Promise<UserProfile> {
+  const data = await requestJson<Record<string, unknown>>('/auth/google', {
+    method: 'POST',
+    body: JSON.stringify({ credential, nonce }),
+  });
+  if (typeof data.access_token === 'string' && data.access_token) {
+    setAuthToken(data.access_token);
+  }
+  const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
+  return mapUserProfile(userObj);
+}
+
+export async function requestPasswordReset(email: string): Promise<{ message: string }> {
+  return requestJson<{ message: string }>('/auth/password/forgot', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  });
+}
+
+export async function confirmPasswordReset(
+  token: string,
+  newPassword: string
+): Promise<{ message: string }> {
+  return requestJson<{ message: string }>('/auth/password/reset', {
+    method: 'POST',
+    body: JSON.stringify({ token, new_password: newPassword }),
+  });
+}
+
+export async function logoutRequest(): Promise<void> {
+  setAuthToken(null);
+}
+
+function mapProjectItem(item: Record<string, unknown>, fallbackIdx = 0): ProjectItem {
+  const sourceUri = typeof item.source_uri === 'string' ? item.source_uri : undefined;
+  const sourceType = typeof item.source_type === 'string' ? item.source_type : undefined;
+  const source =
+    typeof item.source === 'string'
+      ? item.source
+      : sourceUri || sourceType;
+  const lastScan =
+    typeof item.lastScan === 'string'
+      ? item.lastScan
+      : typeof item.updated_at === 'string'
+        ? new Date(item.updated_at).toLocaleString()
+        : undefined;
+
+  return {
+    id: String(item.id ?? fallbackIdx),
+    name: typeof item.name === 'string' ? item.name : '',
+    source,
+    files: typeof item.files === 'number' ? item.files : undefined,
+    status: typeof item.status === 'string' ? item.status : undefined,
+    lastScan,
+    language: typeof item.language === 'string' ? item.language : undefined,
+    branch: typeof item.branch === 'string' ? item.branch : undefined,
+  };
+}
+
 export async function fetchProjects(): Promise<ProjectItem[]> {
   const data = await requestJson<unknown>('/projects');
   if (!Array.isArray(data)) {
@@ -250,74 +397,70 @@ export async function fetchProjects(): Promise<ProjectItem[]> {
   }
   return data
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .map((item, idx) => ({
-      id: String(item.id ?? idx),
-      name: typeof item.name === 'string' ? item.name : '',
-      source: typeof item.source === 'string' ? item.source : undefined,
-      files: typeof item.files === 'number' ? item.files : undefined,
-      status: typeof item.status === 'string' ? item.status : undefined,
-      lastScan: typeof item.lastScan === 'string' ? item.lastScan : undefined,
-      language: typeof item.language === 'string' ? item.language : undefined,
-      branch: typeof item.branch === 'string' ? item.branch : undefined,
-    }));
+    .map((item, idx) => mapProjectItem(item, idx));
 }
 
-// TODO: Confirm project import/create endpoint path, request body, and response schema with FastAPI /openapi.json.
 export async function createProject(input: {
   name: string;
   source: string;
   language?: string;
 }): Promise<ProjectItem> {
+  const trimmedSource = input.source.trim();
+  const isUrl = /^https?:\/\//i.test(trimmedSource);
   const item = await requestJson<Record<string, unknown>>('/projects', {
     method: 'POST',
-    body: JSON.stringify(input),
+    body: JSON.stringify({
+      name: input.name,
+      source_type: isUrl ? 'github_url' : 'local_directory',
+      source_uri: trimmedSource,
+      description: input.language ? `Language: ${input.language}` : undefined,
+    }),
   });
   return {
-    id: String(item.id ?? ''),
-    name: typeof item.name === 'string' ? item.name : input.name,
-    source: typeof item.source === 'string' ? item.source : input.source,
-    files: typeof item.files === 'number' ? item.files : undefined,
-    status: typeof item.status === 'string' ? item.status : undefined,
-    lastScan: typeof item.lastScan === 'string' ? item.lastScan : undefined,
-    language: typeof item.language === 'string' ? item.language : input.language,
-    branch: typeof item.branch === 'string' ? item.branch : undefined,
+    ...mapProjectItem(item),
+    language: input.language,
   };
 }
 
-// TODO: Confirm agents status/list endpoint path and response schema with FastAPI /openapi.json.
 export async function fetchAgents(): Promise<AgentRuntimeItem[]> {
-  const data = await requestJson<unknown>('/agents');
+  const data = await requestJson<unknown>('/agents/registry');
   if (!Array.isArray(data)) {
     return [];
   }
   return data
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
     .map((item) => ({
-      id: String(item.id ?? ''),
-      scope: typeof item.scope === 'string' ? item.scope : undefined,
-      status: typeof item.status === 'string' ? item.status : undefined,
+      id: String(item.agent_id ?? item.id ?? ''),
+      scope: typeof item.owner_module === 'string' ? item.owner_module : undefined,
+      status: typeof item.status === 'string' ? item.status : 'Idle',
       runs: typeof item.runs === 'number' ? item.runs : undefined,
       lastRun: typeof item.lastRun === 'string' ? item.lastRun : undefined,
     }));
 }
 
-// TODO: Confirm agent execution endpoint path, request body, and response schema with FastAPI /openapi.json.
-export async function triggerAgentRun(agentId: string): Promise<AgentRuntimeItem | null> {
-  const data = await requestJson<Record<string, unknown>>(
-    `/agents/${encodeURIComponent(agentId)}/run`,
-    { method: 'POST' }
-  );
+export async function triggerAgentRun(
+  agentId: string,
+  projectId?: string
+): Promise<AgentRuntimeItem | null> {
+  if (!projectId) {
+    throw new ApiError('Import or select a project before running an agent.', 'http', 400);
+  }
+  const data = await requestJson<Record<string, unknown>>('/agents/run', {
+    method: 'POST',
+    body: JSON.stringify({
+      project_id: projectId,
+      instruction: `Run ${agentId} agent`,
+      agents: [agentId],
+    }),
+  });
   if (!data || typeof data !== 'object') return null;
   return {
-    id: String(data.id ?? agentId),
-    scope: typeof data.scope === 'string' ? data.scope : undefined,
-    status: typeof data.status === 'string' ? data.status : undefined,
-    runs: typeof data.runs === 'number' ? data.runs : undefined,
-    lastRun: typeof data.lastRun === 'string' ? data.lastRun : undefined,
+    id: agentId,
+    status: typeof data.status === 'string' ? data.status : 'Active',
+    lastRun: new Date().toLocaleTimeString(),
   };
 }
 
-// TODO: Confirm code generation endpoint path, request body, and response schema with FastAPI /openapi.json.
 export async function generateArtifact(input: {
   projectId: string;
   templateId: string;
