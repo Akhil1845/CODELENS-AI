@@ -383,6 +383,13 @@ class CentralOrchestrator:
                     "project_id": state["project_id"],
                     "metadata": {
                         **output.metadata,
+                        "task_id": output.metadata.get("task_id") or state["task_id"],
+                        "correlation_id": (
+                            output.metadata.get("correlation_id") or state["task_id"]
+                        ),
+                        "owner_module": (
+                            output.metadata.get("owner_module") or agent.descriptor.owner_module
+                        ),
                         "attempts": attempt,
                         "max_retries": retry_cfg.max_retries,
                         "timeout_seconds": effective_timeout,
