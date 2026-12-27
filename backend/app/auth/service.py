@@ -27,6 +27,10 @@ _PASSWORD_RESET_TTL_SECONDS = 900
 _PASSWORD_RESET_COOLDOWN_SECONDS = 60
 
 
+_LOGIN_FAIL_WINDOW_SECONDS = 300
+_LOGIN_MAX_FAILURES = 5
+
+
 def _google_nonce_key(nonce: str) -> str:
     digest = hashlib.sha256(nonce.encode("utf-8")).hexdigest()
     return f"auth:google:nonce:{digest}"
@@ -45,6 +49,11 @@ def _password_reset_key(token: str) -> str:
 def _password_reset_request_key(email: str) -> str:
     digest = hashlib.sha256(email.encode("utf-8")).hexdigest()
     return f"auth:password-reset:cooldown:{digest}"
+
+
+def _login_failure_key(email: str) -> str:
+    digest = hashlib.sha256(email.encode("utf-8")).hexdigest()
+    return f"auth:login:fail:{digest}"
 
 
 def verify_google_id_token(credential: str, client_id: str) -> dict[str, Any]:
@@ -363,11 +372,32 @@ class AuthService:
         remember_me: bool = False,
     ) -> tuple[User, str]:
         normalized_email = email.strip().lower()
+        fail_key = _login_failure_key(normalized_email)
+        try:
+            failures = get_redis_client().get(fail_key)
+            if failures is not None and int(failures) >= _LOGIN_MAX_FAILURES:
+                raise SecurityBoundaryError(
+                    "Too many failed login attempts. Please try again in 5 minutes."
+                )
+        except (RedisError, AttributeError):
+            pass
+
         user = db.query(User).filter(User.email == normalized_email).first()
         if not user or not verify_password(password, user.hashed_password):
+            try:
+                client = get_redis_client()
+                count = client.incr(fail_key)
+                if count == 1:
+                    client.expire(fail_key, _LOGIN_FAIL_WINDOW_SECONDS)
+            except (RedisError, AttributeError):
+                pass
             raise SecurityBoundaryError("Invalid email or password.")
         if not user.is_active:
             raise SecurityBoundaryError("User account is inactive.")
+        try:
+            get_redis_client().delete(fail_key)
+        except (RedisError, AttributeError):
+            pass
         token = create_access_token(
             user.id,
             role=UserRole(user.role),

@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import logging
 import smtplib
+from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+import jwt
 from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
 
 from backend.app.auth.email import send_password_reset_email
 from backend.app.auth.service import AuthService
 from backend.app.core.config import get_settings
+from backend.app.core.security import decode_access_token
 from backend.app.database.session import get_db
+from backend.app.jobs.redis_client import get_redis_client
 from backend.app.models.entities import User
 from backend.app.schemas.api import (
     AuthResponse,
@@ -148,3 +154,23 @@ def reset_password(
         new_password=payload.new_password,
     )
     return PasswordResetResponse(message="Password reset successful.")
+
+
+_logout_bearer = HTTPBearer(auto_error=False)
+
+
+@router.post("/logout", response_model=PasswordResetResponse)
+def logout(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_logout_bearer),
+) -> PasswordResetResponse:
+    if credentials:
+        try:
+            payload = decode_access_token(credentials.credentials)
+            jti = payload.get("jti")
+            exp = payload.get("exp")
+            if isinstance(jti, str) and jti and isinstance(exp, (int, float)):
+                ttl = max(1, int(exp - datetime.now(UTC).timestamp()))
+                get_redis_client().set(f"auth:jwt:revoked:{jti}", "1", ex=ttl)
+        except (jwt.PyJWTError, RedisError) as exc:
+            _logger.debug("Logout token revocation skipped (%s).", type(exc).__name__)
+    return PasswordResetResponse(message="Signed out.")

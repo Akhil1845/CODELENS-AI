@@ -50,6 +50,7 @@ def create_access_token(
     payload: dict[str, Any] = {
         "sub": subject,
         "role": role.value,
+        "jti": secrets.token_urlsafe(16),
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
     }

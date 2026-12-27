@@ -420,6 +420,18 @@ export async function changePassword(
 }
 
 export async function logoutRequest(): Promise<void> {
+  const token = getAuthToken();
+  if (token) {
+    try {
+      await fetch(`${API_BASE_URL}/auth/logout`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch {
+      // Clear local session even if backend is unreachable
+    }
+  }
   setAuthToken(null);
 }
 

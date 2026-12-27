@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from redis.exceptions import RedisError
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.app.core.security import decode_access_token
 from backend.app.database.session import get_db
+from backend.app.jobs.redis_client import get_redis_client
 from backend.app.models.entities import (
     Organization,
     OrganizationMembership,
@@ -43,6 +45,16 @@ def get_optional_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token missing subject claim.",
         )
+    jti = payload.get("jti")
+    if isinstance(jti, str) and jti:
+        try:
+            if get_redis_client().get(f"auth:jwt:revoked:{jti}") is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Authentication token has been revoked.",
+                )
+        except RedisError:
+            pass
     user = db.query(User).filter(User.id == user_id).first()
     if not user or not user.is_active:
         raise HTTPException(
