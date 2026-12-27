@@ -28,7 +28,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_code = 403
         elif isinstance(exc, ApprovalRequiredError):
             status_code = 409
-        elif isinstance(exc, (ProviderUnavailableError, ExternalToolUnavailableError)):
+        elif isinstance(exc, ProviderUnavailableError | ExternalToolUnavailableError):
             status_code = 503
         elif isinstance(exc, ValidationError):
             status_code = 422

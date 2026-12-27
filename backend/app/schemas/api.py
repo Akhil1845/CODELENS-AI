@@ -308,11 +308,140 @@ class BackgroundJobResponse(BaseModel):
     updated_at: datetime
 
 
+class VaultCredentialCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    credential_type: Literal[
+        "llm_api_key",
+        "github_token",
+        "oauth_credential",
+        "cloud_credential",
+        "db_credential",
+        "mcp_token",
+        "generic_secret",
+    ]
+    secret_value: str = Field(min_length=1, max_length=8192)
+    provider: str | None = Field(default=None, max_length=80)
+    scope: Literal["user", "project", "organization"] = "user"
+    project_id: str | None = None
+    organization_id: str | None = None
+    expires_at: datetime | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class VaultCredentialRotateRequest(BaseModel):
+    secret_value: str = Field(min_length=1, max_length=8192)
+    expires_at: datetime | None = None
+
+
+class VaultCredentialRevokeRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class VaultCredentialResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    credential_type: str
+    provider: str | None = None
+    scope: str
+    owner_id: str
+    organization_id: str | None = None
+    project_id: str | None = None
+    masked_value: str
+    key_version: int
+    status: str
+    expires_at: datetime | None = None
+    last_rotated_at: datetime | None = None
+    revoked_at: datetime | None = None
+    revoked_by: str | None = None
+    last_used_at: datetime | None = None
+    metadata_json: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+    updated_at: datetime
+
+
+class ApprovalCreateRequest(BaseModel):
+    project_id: str
+    action_type: Literal[
+        "destructive_action",
+        "db_schema_change",
+        "git_push",
+        "git_merge",
+        "production_deployment",
+        "sensitive_mcp_tool",
+    ]
+    resource_id: str | None = Field(default=None, max_length=120)
+    details: dict[str, Any] = Field(default_factory=dict)
+    expires_in_minutes: int | None = Field(default=60, ge=1, le=10080)
+
+
+class ApprovalDecisionRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class ApprovalResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str
+    action_type: str
+    status: str
+    requested_by: str
+    approved_by: str | None = None
+    resource_id: str | None = None
+    decision_reason: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
+    expires_at: datetime | None = None
+    created_at: datetime
+    decided_at: datetime | None = None
+
+
+class AuditLogResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str | None = None
+    actor_id: str | None = None
+    action: str
+    resource_type: str
+    resource_id: str | None = None
+    details: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class QuotaUpsertRequest(BaseModel):
+    metric: Literal["api_requests", "agent_runs", "storage_bytes", "vault_credentials"]
+    limit_value: int = Field(ge=0, le=1_000_000_000)
+    window_seconds: int | None = Field(default=None, ge=60, le=31_536_000)
+
+
+class QuotaResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    scope: str
+    user_id: str | None = None
+    project_id: str | None = None
+    metric: str
+    limit_value: int
+    used_value: int
+    remaining_value: int
+    window_seconds: int | None = None
+    reset_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
 __all__ = [
     "AddOrganizationMemberRequest",
     "AgentRunRequest",
     "AgentRunResponse",
     "AggregateProjectReportResponse",
+    "ApprovalCreateRequest",
+    "ApprovalDecisionRequest",
+    "ApprovalResponse",
+    "AuditLogResponse",
     "AuthResponse",
     "BackgroundJobResponse",
     "ChatAskRequest",
@@ -344,6 +473,8 @@ __all__ = [
     "ProjectImportResponse",
     "ProjectResponse",
     "ProjectScopedRequest",
+    "QuotaResponse",
+    "QuotaUpsertRequest",
     "RegisterRequest",
     "RetrievalResponse",
     "SecurityScanReport",
@@ -351,4 +482,8 @@ __all__ = [
     "TestRunReport",
     "UpdateProjectRequest",
     "UserResponse",
+    "VaultCredentialCreateRequest",
+    "VaultCredentialResponse",
+    "VaultCredentialRevokeRequest",
+    "VaultCredentialRotateRequest",
 ]

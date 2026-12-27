@@ -28,8 +28,12 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
 
     secret_key: str = ""
+    vault_master_key: str = ""
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
+    auth_register_rate_limit: int = 30
+    auth_reset_rate_limit: int = 5
+    auth_rate_limit_window_seconds: int = 300
     google_oauth_client_id: str = ""
     mail_enabled: bool = False
     mail_host: str = ""
@@ -105,8 +109,17 @@ class Settings(BaseSettings):
         if self.app_env.lower() in {"production", "prod"}:
             if len(self.secret_key) < 32:
                 raise ValueError("SECRET_KEY must contain at least 32 characters in production.")
-        elif not self.secret_key:
-            self.secret_key = secrets.token_urlsafe(48)
+            if len(self.vault_master_key) < 32:
+                raise ValueError(
+                    "VAULT_MASTER_KEY must contain at least 32 characters in production."
+                )
+            if self.vault_master_key == self.secret_key:
+                raise ValueError("VAULT_MASTER_KEY must be distinct from SECRET_KEY.")
+        else:
+            if not self.secret_key:
+                self.secret_key = secrets.token_urlsafe(48)
+            if not self.vault_master_key:
+                self.vault_master_key = secrets.token_urlsafe(48)
         return self
 
     @field_validator("cors_origins", mode="before")

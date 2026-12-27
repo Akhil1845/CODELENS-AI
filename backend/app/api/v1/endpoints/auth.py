@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import jwt
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from backend.app.auth.email import send_password_reset_email
 from backend.app.auth.service import AuthService
 from backend.app.core.config import get_settings
+from backend.app.core.rate_limit import check_rate_limit
 from backend.app.core.security import decode_access_token
 from backend.app.database.session import get_db
 from backend.app.jobs.redis_client import get_redis_client
@@ -42,8 +43,25 @@ _GENERIC_RESET_MESSAGE = (
 )
 
 
+def _client_rate_limit_id(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if forwarded:
+        return forwarded
+    return request.client.host if request.client else "unknown"
+
+
 @router.post("/register", response_model=AuthResponse, status_code=201)
-def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> AuthResponse:
+def register(
+    payload: RegisterRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> AuthResponse:
+    settings = get_settings()
+    check_rate_limit(
+        f"auth:register:{_client_rate_limit_id(request)}",
+        limit=settings.auth_register_rate_limit,
+        window_seconds=settings.auth_rate_limit_window_seconds,
+    )
     user, token = _auth_service.register_user(
         db,
         email=payload.email,
@@ -146,8 +164,15 @@ def request_password_reset(
 @router.post("/password/reset", response_model=PasswordResetResponse)
 def reset_password(
     payload: PasswordResetConfirmRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> PasswordResetResponse:
+    settings = get_settings()
+    check_rate_limit(
+        f"auth:password_reset:{_client_rate_limit_id(request)}",
+        limit=settings.auth_reset_rate_limit,
+        window_seconds=settings.auth_rate_limit_window_seconds,
+    )
     _auth_service.reset_password(
         db,
         token=payload.token,
@@ -168,7 +193,7 @@ def logout(
             payload = decode_access_token(credentials.credentials)
             jti = payload.get("jti")
             exp = payload.get("exp")
-            if isinstance(jti, str) and jti and isinstance(exp, (int, float)):
+            if isinstance(jti, str) and jti and isinstance(exp, int | float):
                 ttl = max(1, int(exp - datetime.now(UTC).timestamp()))
                 get_redis_client().set(f"auth:jwt:revoked:{jti}", "1", ex=ttl)
         except (jwt.PyJWTError, RedisError) as exc:
