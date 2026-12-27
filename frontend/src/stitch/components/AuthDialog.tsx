@@ -66,7 +66,33 @@ function loadGoogleIdentityScript(): Promise<void> {
 import { ServerUnreachable } from './ServerUnreachable';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const PASSWORD_RULE_PATTERN = /^(?=.*[A-Za-z])(?=.*\d).{10,}$/;
+
+function getPasswordStrength(password: string): {
+  score: number;
+  label: string;
+  barClass: string;
+  textClass: string;
+} {
+  if (!password) {
+    return { score: 0, label: '', barClass: 'bg-border', textClass: 'text-on-surface-muted' };
+  }
+  let score = 0;
+  if (password.length >= 6) score += 1;
+  if (password.length >= 10) score += 1;
+  if (/[A-Z]/.test(password) && /[a-z]/.test(password)) score += 1;
+  if (/\d/.test(password) || /[^A-Za-z0-9]/.test(password)) score += 1;
+
+  if (password.length < 6 || score <= 1) {
+    return { score: 1, label: 'Weak', barClass: 'bg-status-error', textClass: 'text-status-error-text' };
+  }
+  if (score === 2) {
+    return { score: 2, label: 'Fair', barClass: 'bg-status-warning', textClass: 'text-status-warning-text' };
+  }
+  if (score === 3) {
+    return { score: 3, label: 'Good', barClass: 'bg-accent', textClass: 'text-accent-text' };
+  }
+  return { score: 4, label: 'Strong', barClass: 'bg-status-verified', textClass: 'text-status-verified-text' };
+}
 
 export function AuthDialog() {
   const navigate = useNavigate();
@@ -78,6 +104,7 @@ export function AuthDialog() {
   const [serverUnreachable, setServerUnreachable] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [googleReady, setGoogleReady] = useState(false);
+  const [googleSignupToken, setGoogleSignupToken] = useState<string | null>(null);
   const googleButtonRef = useRef<HTMLDivElement | null>(null);
 
   // Sign in fields
@@ -110,6 +137,7 @@ export function AuthDialog() {
     setErrCreateEmail(null);
     setErrCreatePassword(null);
     setErrCreateConfirmPassword(null);
+    setGoogleSignupToken(null);
     setIsSubmitting(false);
   };
 
@@ -143,8 +171,24 @@ export function AuthDialog() {
             setIsSubmitting(true);
             setFormError(null);
             try {
-              const signedInUser = await googleSignInRequest(response.credential, nonce);
-              setUser(signedInUser);
+              const result = await googleSignInRequest(response.credential, nonce);
+              if (result.status === 'needs_registration') {
+                setAuthTab('create');
+                setCreateName(result.fullName);
+                setCreateEmail(result.email);
+                setGoogleSignupToken(result.signupToken);
+                setCreatePassword('');
+                setCreateConfirmPassword('');
+                setErrCreateName(null);
+                setErrCreateEmail(null);
+                setErrCreatePassword(null);
+                setErrCreateConfirmPassword(null);
+                setNotice(
+                  'Google account verified. Create a password (at least 6 characters) to finish signing up.'
+                );
+                return;
+              }
+              setUser(result.user);
               setAuthDialogOpen(false);
               setAccountMenuOpen(false);
               navigate('/dashboard');
@@ -263,10 +307,8 @@ export function AuthDialog() {
       setErrCreateEmail(null);
     }
 
-    if (!PASSWORD_RULE_PATTERN.test(createPassword)) {
-      setErrCreatePassword(
-        'Password must be at least 10 characters with one letter and one number.'
-      );
+    if (createPassword.length < 6) {
+      setErrCreatePassword('Password must be at least 6 characters.');
       hasError = true;
     } else {
       setErrCreatePassword(null);
@@ -287,7 +329,9 @@ export function AuthDialog() {
         name: trimmedName,
         email: trimmedEmail,
         password: createPassword,
+        google_signup_token: googleSignupToken ?? undefined,
       });
+      setGoogleSignupToken(null);
       setUser(user);
       setAuthDialogOpen(false);
       setAccountMenuOpen(false);
@@ -358,8 +402,24 @@ export function AuthDialog() {
           }
           setIsSubmitting(true);
           try {
-            const signedInUser = await googleSignInRequest(response.credential, nonce);
-            setUser(signedInUser);
+            const result = await googleSignInRequest(response.credential, nonce);
+            if (result.status === 'needs_registration') {
+              setAuthTab('create');
+              setCreateName(result.fullName);
+              setCreateEmail(result.email);
+              setGoogleSignupToken(result.signupToken);
+              setCreatePassword('');
+              setCreateConfirmPassword('');
+              setErrCreateName(null);
+              setErrCreateEmail(null);
+              setErrCreatePassword(null);
+              setErrCreateConfirmPassword(null);
+              setNotice(
+                'Google account verified. Create a password (at least 6 characters) to finish signing up.'
+              );
+              return;
+            }
+            setUser(result.user);
             setAuthDialogOpen(false);
             setAccountMenuOpen(false);
             navigate('/dashboard');
@@ -677,12 +737,15 @@ export function AuthDialog() {
                 type="email"
                 autoComplete="email"
                 value={createEmail}
+                readOnly={Boolean(googleSignupToken)}
                 onChange={(e) => {
                   setCreateEmail(e.target.value);
                   if (errCreateEmail) setErrCreateEmail(null);
                 }}
                 placeholder="name@company.com"
-                className="h-8 px-sm rounded bg-surface border border-border font-body text-body-sm text-on-surface placeholder-on-surface-muted focus:border-accent-text focus:ring-1 focus:ring-accent-text"
+                className={`h-8 px-sm rounded border border-border font-body text-body-sm text-on-surface placeholder-on-surface-muted focus:border-accent-text focus:ring-1 focus:ring-accent-text ${
+                  googleSignupToken ? 'bg-canvas text-on-surface-muted cursor-not-allowed' : 'bg-surface'
+                }`}
               />
               {errCreateEmail && (
                 <p className="font-body text-body-sm text-status-error-text">{errCreateEmail}</p>
@@ -719,9 +782,36 @@ export function AuthDialog() {
                   {showCreatePassword ? 'Hide' : 'Show'}
                 </button>
               </div>
-              <p className="font-body text-body-sm text-on-surface-muted">
-                At least 10 characters, including one letter and one number.
-              </p>
+              {createPassword && (() => {
+                const strength = getPasswordStrength(createPassword);
+                return (
+                  <div className="flex flex-col gap-xs mt-0.5">
+                    <div className="grid grid-cols-4 gap-xs" aria-hidden="true">
+                      {[1, 2, 3, 4].map((step) => (
+                        <div
+                          key={step}
+                          className={`h-1.5 rounded-full transition-colors ${
+                            strength.score >= step ? strength.barClass : 'bg-border'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="font-body text-body-sm text-on-surface-muted">
+                        At least 6 characters.
+                      </span>
+                      <span className={`font-label text-label-sm ${strength.textClass}`}>
+                        {strength.label}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+              {!createPassword && (
+                <p className="font-body text-body-sm text-on-surface-muted">
+                  At least 6 characters.
+                </p>
+              )}
               {errCreatePassword && (
                 <p className="font-body text-body-sm text-status-error-text">{errCreatePassword}</p>
               )}

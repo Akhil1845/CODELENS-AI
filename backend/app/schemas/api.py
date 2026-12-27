@@ -25,8 +25,9 @@ from shared.schemas import (
 class RegisterRequest(BaseModel):
     email: str = Field(min_length=3, max_length=255)
     full_name: str = Field(min_length=1, max_length=160)
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=6, max_length=128)
     organization_name: str | None = Field(default=None, max_length=160)
+    google_signup_token: str | None = Field(default=None, max_length=256)
 
     @model_validator(mode="before")
     @classmethod
@@ -82,6 +83,16 @@ class AuthResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"  # noqa: S105
     user: UserResponse
+
+
+class GoogleAuthResponse(BaseModel):
+    needs_registration: bool = False
+    access_token: str | None = None
+    token_type: str = "bearer"  # noqa: S105
+    user: UserResponse | None = None
+    signup_token: str | None = None
+    email: str | None = None
+    full_name: str | None = None
 
 
 class CreateProjectRequest(BaseModel):

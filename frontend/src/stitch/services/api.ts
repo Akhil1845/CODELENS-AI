@@ -300,6 +300,7 @@ export async function registerRequest(payload: {
   name: string;
   email: string;
   password: string;
+  google_signup_token?: string;
 }): Promise<UserProfile> {
   const data = await requestJson<Record<string, unknown>>('/auth/register', {
     method: 'POST',
@@ -307,6 +308,7 @@ export async function registerRequest(payload: {
       full_name: payload.name,
       email: payload.email,
       password: payload.password,
+      google_signup_token: payload.google_signup_token,
     }),
   });
   if (typeof data.access_token === 'string' && data.access_token) {
@@ -342,16 +344,31 @@ export async function getGoogleAuthConfig(): Promise<GoogleAuthConfig> {
   return requestJson<GoogleAuthConfig>('/auth/google/config');
 }
 
-export async function googleSignInRequest(credential: string, nonce: string): Promise<UserProfile> {
+export type GoogleSignInResult =
+  | { status: 'authenticated'; user: UserProfile }
+  | { status: 'needs_registration'; signupToken: string; email: string; fullName: string };
+
+export async function googleSignInRequest(
+  credential: string,
+  nonce: string
+): Promise<GoogleSignInResult> {
   const data = await requestJson<Record<string, unknown>>('/auth/google', {
     method: 'POST',
     body: JSON.stringify({ credential, nonce }),
   });
+  if (data.needs_registration === true && typeof data.signup_token === 'string') {
+    return {
+      status: 'needs_registration',
+      signupToken: data.signup_token,
+      email: typeof data.email === 'string' ? data.email : '',
+      fullName: typeof data.full_name === 'string' ? data.full_name : '',
+    };
+  }
   if (typeof data.access_token === 'string' && data.access_token) {
     setAuthToken(data.access_token);
   }
   const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
-  return mapUserProfile(userObj);
+  return { status: 'authenticated', user: mapUserProfile(userObj) };
 }
 
 export async function requestPasswordReset(email: string): Promise<{ message: string }> {

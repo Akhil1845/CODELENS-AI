@@ -17,6 +17,7 @@ from backend.app.models.entities import User
 from backend.app.schemas.api import (
     AuthResponse,
     GoogleAuthConfigResponse,
+    GoogleAuthResponse,
     GoogleSignInRequest,
     LoginRequest,
     PasswordResetConfirmRequest,
@@ -43,6 +44,7 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> AuthRes
         full_name=payload.full_name,
         password=payload.password,
         organization_name=payload.organization_name,
+        google_signup_token=payload.google_signup_token,
     )
     return AuthResponse(access_token=token, user=UserResponse.model_validate(user))
 
@@ -59,21 +61,33 @@ def google_auth_config() -> GoogleAuthConfigResponse:
     )
 
 
-@router.post("/google", response_model=AuthResponse)
+@router.post("/google", response_model=GoogleAuthResponse)
 def google_sign_in(
     payload: GoogleSignInRequest,
     db: Session = Depends(get_db),
-) -> AuthResponse:
+) -> GoogleAuthResponse:
     client_id = get_settings().google_oauth_client_id.strip()
     if not client_id:
         raise ProviderUnavailableError("Google sign-in is not configured.")
-    user, token = _auth_service.authenticate_google_user(
+    user, token, pending = _auth_service.authenticate_google_or_pending(
         db,
         credential=payload.credential,
         nonce=payload.nonce,
         client_id=client_id,
     )
-    return AuthResponse(access_token=token, user=UserResponse.model_validate(user))
+    if pending:
+        return GoogleAuthResponse(
+            needs_registration=True,
+            signup_token=pending["signup_token"],
+            email=pending["email"],
+            full_name=pending["full_name"],
+        )
+    assert user is not None and token is not None
+    return GoogleAuthResponse(
+        needs_registration=False,
+        access_token=token,
+        user=UserResponse.model_validate(user),
+    )
 
 
 @router.post("/login", response_model=AuthResponse)
