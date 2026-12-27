@@ -25,6 +25,8 @@ export interface AgentDefinition {
 // TODO: Align agent runtime fields with the FastAPI /openapi.json schema once available.
 export interface AgentRuntimeItem {
   id: string;
+  name?: string;
+  description?: string;
   scope?: string;
   status?: AgentStatus | string;
   runs?: number;

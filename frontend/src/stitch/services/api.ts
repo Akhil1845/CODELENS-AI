@@ -423,6 +423,24 @@ export async function logoutRequest(): Promise<void> {
   setAuthToken(null);
 }
 
+function normalizeProjectStatus(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const v = raw.toLowerCase();
+  if (v === 'ready' || v === 'indexed' || v === 'completed' || v === 'runtime verified') {
+    return 'Runtime verified';
+  }
+  if (v === 'created' || v === 'imported' || v === 'source confirmed') {
+    return 'Source confirmed';
+  }
+  if (v === 'warning' || v === 'degraded' || v === 'scan warning') {
+    return 'Scan warning';
+  }
+  if (v === 'error' || v === 'failed') {
+    return 'Failed';
+  }
+  return raw;
+}
+
 function mapProjectItem(item: Record<string, unknown>, fallbackIdx = 0): ProjectItem {
   const sourceUri = typeof item.source_uri === 'string' ? item.source_uri : undefined;
   const sourceType = typeof item.source_type === 'string' ? item.source_type : undefined;
@@ -442,7 +460,7 @@ function mapProjectItem(item: Record<string, unknown>, fallbackIdx = 0): Project
     name: typeof item.name === 'string' ? item.name : '',
     source,
     files: typeof item.files === 'number' ? item.files : undefined,
-    status: typeof item.status === 'string' ? item.status : undefined,
+    status: normalizeProjectStatus(item.status),
     lastScan,
     language: typeof item.language === 'string' ? item.language : undefined,
     branch: typeof item.branch === 'string' ? item.branch : undefined,
@@ -490,6 +508,8 @@ export async function fetchAgents(): Promise<AgentRuntimeItem[]> {
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
     .map((item) => ({
       id: String(item.agent_id ?? item.id ?? ''),
+      name: typeof item.name === 'string' ? item.name : undefined,
+      description: typeof item.description === 'string' ? item.description : undefined,
       scope: typeof item.owner_module === 'string' ? item.owner_module : undefined,
       status: typeof item.status === 'string' ? item.status : 'Idle',
       runs: typeof item.runs === 'number' ? item.runs : undefined,

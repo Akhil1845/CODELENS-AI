@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useApp } from '@/stitch/context/AppContext';
 import { ProjectStatus } from '@/stitch/types';
 import { StatusIndicator } from '@/stitch/components/StatusIndicator';
@@ -189,13 +189,21 @@ export function ProjectsPage() {
                 </p>
               )}
             </div>
-            <button
-              type="button"
-              onClick={() => setSearchParams({})}
-              className="h-7 px-sm rounded bg-surface border border-border-strong font-label text-label-sm text-on-surface hover:bg-surface-elevated"
-            >
-              Close
-            </button>
+            <div className="flex items-center gap-sm">
+              <Link
+                to={`/projects/${selectedProject.id}`}
+                className="h-7 px-sm rounded bg-accent text-on-accent font-label text-label-sm hover:bg-accent-hover inline-flex items-center whitespace-nowrap"
+              >
+                Open workspace
+              </Link>
+              <button
+                type="button"
+                onClick={() => setSearchParams({})}
+                className="h-7 px-sm rounded bg-surface border border-border-strong font-label text-label-sm text-on-surface hover:bg-surface-elevated"
+              >
+                Close
+              </button>
+            </div>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-md pt-sm border-t border-border font-body text-body-sm">
             <div>

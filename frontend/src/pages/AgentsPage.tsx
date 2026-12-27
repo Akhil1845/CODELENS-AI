@@ -104,7 +104,14 @@ export function AgentsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-border font-body text-body-sm">
-              {STATIC_AGENTS.map((agent) => {
+              {(Object.keys(runtimeMap).length > 0
+                ? Object.values(runtimeMap).map((rt) => ({
+                    id: rt.id,
+                    name: rt.name ?? rt.id,
+                    description: rt.description ?? (rt.scope ? `Module: ${rt.scope}` : 'Registered LangGraph agent'),
+                  }))
+                : STATIC_AGENTS
+              ).map((agent) => {
                 const runtime = runtimeMap[agent.id];
                 const isRunning = runningId === agent.id;
                 return (

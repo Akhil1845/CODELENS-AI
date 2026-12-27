@@ -9,6 +9,7 @@ from backend.app.api.v1.endpoints import (
     code,
     debugging,
     deployment,
+    generator,
     github,
     health,
     imports,
@@ -41,4 +42,5 @@ api_v1_router.include_router(security.router)
 api_v1_router.include_router(testing.router)
 api_v1_router.include_router(github.router)
 api_v1_router.include_router(deployment.router)
+api_v1_router.include_router(generator.router)
 api_v1_router.include_router(reports.router)
