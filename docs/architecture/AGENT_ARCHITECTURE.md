@@ -80,7 +80,14 @@ Nodes communicate strictly through typed `WorkflowState` (`agent_engine/state/wo
 - Supports task/agent-level model routing via `agent_model_routes` and dynamic adapter registration.
 - LLM-backed agents (`documentation`, `project_generation`) forward `provider`, `model`, `temperature`, `allow_fallback`, `timeout_seconds`, and `task_type` from workflow state/parameters.
 - Tracks `usage_calls`, `error_counts`, `last_errors`, and per-attempt latency.
+- Preserves the **preferred provider's** `error_type` when fallback providers also fail, alongside per-provider `attempts`.
 - Classifies failures explicitly (`not_configured`, `unknown_provider`, `unreachable`, `timeout`, `model_unavailable`, `http_error`, `invalid_response`, `unexpected_error`) and never fabricates LLM results.
+
+## Integration Helpers & Pending Coordination
+
+- `agent_engine/integration.py` provides `WorkflowResponseEnvelope`, `serialize_workflow_response()`, and `extract_agent_task_id()` for API adapters without coupling `agent_engine/` to `backend/` or altering `shared/`.
+- `agent_engine/checkpoints/factory.py` provides opt-in `create_memory_checkpointer()` and `create_resumable_orchestrator()` helpers while keeping `get_orchestrator()` stateless by default.
+- Pending cross-module contract/API requests are documented in `agent_engine/INTEGRATION_REQUESTS.md`.
 
 ## Named Workflows & Specialist Error Propagation
 
