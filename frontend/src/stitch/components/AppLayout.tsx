@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
-import { ChevronsUpDown, LogIn, Menu, Search, X } from 'lucide-react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { ChevronsUpDown, LogIn, LogOut, Menu, Search, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SearchDialog } from './SearchDialog';
 import { ImportProjectDialog } from './ImportProjectDialog';
@@ -23,6 +23,7 @@ const routeLabelMap: Record<string, string> = {
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
+  const navigate = useNavigate();
   const currentTitle = routeLabelMap[location.pathname] ?? 'Dashboard';
   const accountContainerRef = useRef<HTMLDivElement>(null);
 
@@ -168,7 +169,10 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                   type="button"
                   role="menuitem"
                   onClick={() => {
-                    void signOut();
+                    void signOut().then(() => {
+                      setMobileNavOpen(false);
+                      navigate('/');
+                    });
                   }}
                   className="w-full h-8 px-sm text-left font-body text-body-sm text-on-surface hover:bg-surface-elevated focus-visible:outline-none focus-visible:bg-surface-elevated whitespace-nowrap"
                 >
@@ -177,6 +181,22 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               </div>
             )}
           </div>
+        )}
+
+        {user && (
+          <button
+            type="button"
+            onClick={() => {
+              void signOut().then(() => {
+                setMobileNavOpen(false);
+                navigate('/');
+              });
+            }}
+            className="w-full h-8 px-sm rounded flex items-center gap-sm text-on-surface-muted hover:text-status-error-text hover:bg-surface-elevated transition-colors duration-state-change ease-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text"
+          >
+            <LogOut className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span className="font-label text-label-sm whitespace-nowrap">Sign out</span>
+          </button>
         )}
 
         <Link

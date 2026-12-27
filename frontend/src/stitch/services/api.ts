@@ -20,17 +20,24 @@ export const AUTH_TOKEN_KEY = 'codelens_token';
 
 export function getAuthToken(): string | null {
   try {
-    return localStorage.getItem(AUTH_TOKEN_KEY);
+    return localStorage.getItem(AUTH_TOKEN_KEY) ?? sessionStorage.getItem(AUTH_TOKEN_KEY);
   } catch {
     return null;
   }
 }
 
-export function setAuthToken(token: string | null): void {
+export function setAuthToken(token: string | null, persistent = true): void {
   try {
-    if (token) {
+    if (!token) {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+      sessionStorage.removeItem(AUTH_TOKEN_KEY);
+      return;
+    }
+    if (persistent) {
       localStorage.setItem(AUTH_TOKEN_KEY, token);
+      sessionStorage.removeItem(AUTH_TOKEN_KEY);
     } else {
+      sessionStorage.setItem(AUTH_TOKEN_KEY, token);
       localStorage.removeItem(AUTH_TOKEN_KEY);
     }
   } catch {
@@ -273,13 +280,17 @@ function mapUserProfile(userObj: Record<string, unknown>, fallbackName = '', fal
   };
 }
 
-export async function loginRequest(email: string, password: string): Promise<UserProfile> {
+export async function loginRequest(
+  email: string,
+  password: string,
+  rememberMe = false
+): Promise<UserProfile> {
   const data = await requestJson<Record<string, unknown>>('/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, remember_me: rememberMe }),
   });
   if (typeof data.access_token === 'string' && data.access_token) {
-    setAuthToken(data.access_token);
+    setAuthToken(data.access_token, rememberMe);
   }
   const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
   return mapUserProfile(userObj, email, email);

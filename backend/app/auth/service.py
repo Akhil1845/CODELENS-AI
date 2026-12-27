@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
+from datetime import timedelta
 from typing import Any
 
 from google.auth.exceptions import GoogleAuthError
@@ -239,12 +240,24 @@ class AuthService:
         token = create_access_token(user.id, role=UserRole(user.role), extra_claims={"email": user.email})
         return user, token
 
-    def authenticate_user(self, db: Session, *, email: str, password: str) -> tuple[User, str]:
+    def authenticate_user(
+        self,
+        db: Session,
+        *,
+        email: str,
+        password: str,
+        remember_me: bool = False,
+    ) -> tuple[User, str]:
         normalized_email = email.strip().lower()
         user = db.query(User).filter(User.email == normalized_email).first()
         if not user or not verify_password(password, user.hashed_password):
             raise SecurityBoundaryError("Invalid email or password.")
         if not user.is_active:
             raise SecurityBoundaryError("User account is inactive.")
-        token = create_access_token(user.id, role=UserRole(user.role), extra_claims={"email": user.email})
+        token = create_access_token(
+            user.id,
+            role=UserRole(user.role),
+            extra_claims={"email": user.email},
+            expires_delta=timedelta(days=30) if remember_me else None,
+        )
         return user, token

@@ -79,7 +79,10 @@ def google_sign_in(
 @router.post("/login", response_model=AuthResponse)
 def login(payload: LoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
     user, token = _auth_service.authenticate_user(
-        db, email=payload.email, password=payload.password
+        db,
+        email=payload.email,
+        password=payload.password,
+        remember_me=payload.remember_me,
     )
     return AuthResponse(access_token=token, user=UserResponse.model_validate(user))
 

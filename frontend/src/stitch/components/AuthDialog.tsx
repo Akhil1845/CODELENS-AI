@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -22,6 +22,16 @@ declare global {
             nonce?: string;
             callback: (response: { credential?: string }) => void;
           }) => void;
+          renderButton: (
+            parent: HTMLElement,
+            options: {
+              theme?: 'outline' | 'filled_blue' | 'filled_black';
+              size?: 'large' | 'medium' | 'small';
+              text?: 'signin_with' | 'signup_with' | 'continue_with' | 'signin';
+              shape?: 'rectangular' | 'pill' | 'circle' | 'square';
+              width?: number;
+            }
+          ) => void;
           prompt: () => void;
         };
       };
@@ -67,10 +77,13 @@ export function AuthDialog() {
   const [notice, setNotice] = useState<string | null>(null);
   const [serverUnreachable, setServerUnreachable] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [googleReady, setGoogleReady] = useState(false);
+  const googleButtonRef = useRef<HTMLDivElement | null>(null);
 
   // Sign in fields
   const [signinEmail, setSigninEmail] = useState('');
   const [signinPassword, setSigninPassword] = useState('');
+  const [rememberMe, setRememberMe] = useState(false);
   const [showSigninPassword, setShowSigninPassword] = useState(false);
   const [errSigninEmail, setErrSigninEmail] = useState<string | null>(null);
   const [errSigninPassword, setErrSigninPassword] = useState<string | null>(null);
@@ -99,6 +112,74 @@ export function AuthDialog() {
     setErrCreateConfirmPassword(null);
     setIsSubmitting(false);
   };
+
+  useEffect(() => {
+    if (!authDialogOpen) {
+      setGoogleReady(false);
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const config = await getGoogleAuthConfig();
+        if (cancelled || !config.enabled || !config.client_id || !config.nonce) {
+          return;
+        }
+        const nonce = config.nonce;
+        await loadGoogleIdentityScript();
+        if (cancelled || !googleButtonRef.current) return;
+        const gsi = window.google?.accounts?.id;
+        if (!gsi) return;
+
+        gsi.initialize({
+          client_id: config.client_id,
+          nonce,
+          callback: async (response) => {
+            if (!response.credential) {
+              setFormError('Google Sign-In did not return a credential.');
+              return;
+            }
+            setIsSubmitting(true);
+            setFormError(null);
+            try {
+              const signedInUser = await googleSignInRequest(response.credential, nonce);
+              setUser(signedInUser);
+              setAuthDialogOpen(false);
+              setAccountMenuOpen(false);
+              navigate('/dashboard');
+            } catch (err) {
+              if (err instanceof ApiError && err.kind === 'unreachable') {
+                setServerUnreachable(true);
+              } else if (err instanceof Error) {
+                setFormError(err.message);
+              } else {
+                setFormError("Can't reach server");
+              }
+            } finally {
+              setIsSubmitting(false);
+            }
+          },
+        });
+
+        googleButtonRef.current.innerHTML = '';
+        gsi.renderButton(googleButtonRef.current, {
+          theme: 'outline',
+          size: 'large',
+          text: 'continue_with',
+          shape: 'rectangular',
+          width: 350,
+        });
+        setGoogleReady(true);
+      } catch {
+        // Fallback button remains available to show status/errors on click
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authDialogOpen, navigate, setAccountMenuOpen, setAuthDialogOpen, setUser]);
 
   if (!authDialogOpen) {
     return null;
@@ -138,7 +219,7 @@ export function AuthDialog() {
 
     setIsSubmitting(true);
     try {
-      const user = await loginRequest(trimmedEmail, signinPassword);
+      const user = await loginRequest(trimmedEmail, signinPassword, rememberMe);
       setUser(user);
       setAuthDialogOpen(false);
       setAccountMenuOpen(false);
@@ -435,31 +516,37 @@ export function AuthDialog() {
         )}
 
         {/* Continue with Google */}
-        <button
-          type="button"
-          onClick={handleGoogleSignIn}
-          className="w-full h-8 px-md rounded bg-surface border border-border-strong text-on-surface font-label text-label-md hover:bg-surface-elevated flex items-center justify-center gap-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text transition-colors duration-state-change ease-state-change"
-        >
-          <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              fill="#4285F4"
-              d="M23.52 12.27c0-.85-.08-1.66-.22-2.45H12v4.64h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.09 3.59-5.16 3.59-8.81z"
-            />
-            <path
-              fill="#34A853"
-              d="M12 24c3.24 0 5.96-1.07 7.94-2.91l-3.87-3c-1.07.72-2.45 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09A12 12 0 0 0 12 24z"
-            />
-            <path
-              fill="#FBBC05"
-              d="M5.27 14.28A7.2 7.2 0 0 1 4.89 12c0-.79.14-1.56.38-2.28V6.63H1.29a12 12 0 0 0 0 10.74l3.98-3.09z"
-            />
-            <path
-              fill="#EA4335"
-              d="M12 4.77c1.76 0 3.34.6 4.58 1.8l3.44-3.44A11.98 11.98 0 0 0 12 0 12 12 0 0 0 1.29 6.63l3.98 3.09C6.22 6.88 8.87 4.77 12 4.77z"
-            />
-          </svg>
-          <span>Continue with Google</span>
-        </button>
+        <div
+          ref={googleButtonRef}
+          className={googleReady ? 'flex justify-center min-h-[40px]' : 'hidden'}
+        />
+        {!googleReady && (
+          <button
+            type="button"
+            onClick={handleGoogleSignIn}
+            className="w-full h-8 px-md rounded bg-surface border border-border-strong text-on-surface font-label text-label-md hover:bg-surface-elevated flex items-center justify-center gap-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text transition-colors duration-state-change ease-state-change"
+          >
+            <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M23.52 12.27c0-.85-.08-1.66-.22-2.45H12v4.64h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.09 3.59-5.16 3.59-8.81z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 24c3.24 0 5.96-1.07 7.94-2.91l-3.87-3c-1.07.72-2.45 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09A12 12 0 0 0 12 24z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.27 14.28A7.2 7.2 0 0 1 4.89 12c0-.79.14-1.56.38-2.28V6.63H1.29a12 12 0 0 0 0 10.74l3.98-3.09z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.77c1.76 0 3.34.6 4.58 1.8l3.44-3.44A11.98 11.98 0 0 0 12 0 12 12 0 0 0 1.29 6.63l3.98 3.09C6.22 6.88 8.87 4.77 12 4.77z"
+              />
+            </svg>
+            <span>Continue with Google</span>
+          </button>
+        )}
 
         {/* Divider */}
         <div className="flex items-center gap-sm" aria-hidden="true">
@@ -533,6 +620,19 @@ export function AuthDialog() {
                 <p className="font-body text-body-sm text-status-error-text">{errSigninPassword}</p>
               )}
             </div>
+
+            <label className="flex items-center gap-sm cursor-pointer select-none">
+              <input
+                id="signin-remember-me"
+                type="checkbox"
+                checked={rememberMe}
+                onChange={(e) => setRememberMe(e.target.checked)}
+                className="w-4 h-4 rounded border-border text-accent focus:ring-accent-text"
+              />
+              <span className="font-body text-body-sm text-on-surface">
+                Keep me signed in for 30 days
+              </span>
+            </label>
 
             <button
               type="submit"
