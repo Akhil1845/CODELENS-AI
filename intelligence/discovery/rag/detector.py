@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import re
 
-from intelligence.evidence.collector import make_line_evidence
+from intelligence.evidence.collector import (
+    format_evidence_source,
+    make_line_evidence,
+    normalize_line_number,
+)
 from intelligence.repository.scanner import ScannedFile
 from intelligence.scanners.manifest_parser import DeclaredDependency
 from shared.enums import EvidenceStatus
@@ -59,23 +63,30 @@ def detect_rag_components(
         rag_deps = [
             d
             for d in deps
-            if d.name.lower() in {"chromadb", "pgvector", "sentence-transformers", "faiss-cpu"}
+            if (d.normalized_name or d.name.lower())
+            in {"chromadb", "pgvector", "sentence-transformers", "faiss-cpu"}
         ]
         if rag_deps:
+            primary_dep = rag_deps[0]
+            dep_line_no = normalize_line_number(primary_dep.line_number)
             matches.append(
                 TechnologyMatch(
-                    name=rag_deps[0].name,
+                    name=primary_dep.name,
                     category="rag",
                     status=EvidenceStatus.CONFIGURATION_CONFIRMED,
                     evidence=[
                         EvidenceItem(
-                            source=f"{rag_deps[0].manifest_file}:{rag_deps[0].line_number}",
-                            file_path=rag_deps[0].manifest_file,
-                            line_start=rag_deps[0].line_number,
-                            line_end=rag_deps[0].line_number,
+                            source=format_evidence_source(primary_dep.manifest_file, dep_line_no),
+                            file_path=primary_dep.manifest_file,
+                            line_start=dep_line_no,
+                            line_end=dep_line_no,
                             status=EvidenceStatus.CONFIGURATION_CONFIRMED,
                             confidence=0.8,
                             collector="rag_detector",
+                            details={
+                                "ecosystem": primary_dep.ecosystem,
+                                "normalized_name": primary_dep.normalized_name,
+                            },
                         )
                     ],
                     notes="Vector/embedding package declared in manifest without confirmed pipeline code.",

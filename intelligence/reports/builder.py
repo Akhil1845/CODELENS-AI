@@ -22,6 +22,91 @@ def _extract_usage_summary(match: TechnologyMatch) -> tuple[EvidenceItem | None,
     return None, None
 
 
+def _is_real_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _compute_total_observed_references(
+    dep_summaries: list[tuple[TechnologyMatch, EvidenceItem, dict[str, Any]]],
+    usage_report: DependencyUsageReport | None,
+) -> tuple[int, bool]:
+    """Sum project-level observed references once across manifests and shared imports."""
+    seen_refs: dict[
+        tuple[
+            str,
+            str | None,
+            int | None,
+            Any,
+            Any,
+            Any,
+            Any,
+            Any,
+            Any,
+        ],
+        int,
+    ] = {}
+
+    if usage_report is not None:
+        for rec in usage_report.dependencies:
+            for imp in rec.matched_imports:
+                if not _is_real_int(imp.reference_count):
+                    continue
+                assert imp.reference_count is not None
+                rec_key = (
+                    rec.ecosystem,
+                    imp.file_path,
+                    imp.line_number,
+                    imp.statement_type,
+                    imp.imported_module,
+                    imp.imported_symbol,
+                    imp.bound_name,
+                    imp.alias,
+                    imp.level,
+                )
+                seen_refs.setdefault(rec_key, imp.reference_count)
+        return sum(seen_refs.values()), bool(seen_refs)
+
+    # Standalone fallback when usage_report is not supplied.
+    has_truncated = any(bool(details.get("evidence_truncated")) for _, _, details in dep_summaries)
+    if has_truncated:
+        per_pkg_max: dict[tuple[str, str], int] = {}
+        for match, _, details in dep_summaries:
+            raw_ref = details.get("total_references")
+            if not isinstance(raw_ref, int) or isinstance(raw_ref, bool):
+                continue
+            pkg_key = (
+                str(details.get("ecosystem", "")),
+                str(details.get("normalized_name", match.name.lower())),
+            )
+            prev = per_pkg_max.get(pkg_key)
+            if prev is None or raw_ref > prev:
+                per_pkg_max[pkg_key] = raw_ref
+        return sum(per_pkg_max.values()), bool(per_pkg_max)
+
+    for match, _, details in dep_summaries:
+        eco = str(details.get("ecosystem", ""))
+        for ev in match.evidence:
+            if ev.collector != "dependency_usage_analyzer":
+                continue
+            det = ev.details
+            raw_ref = det.get("reference_count")
+            if not isinstance(raw_ref, int) or isinstance(raw_ref, bool):
+                continue
+            ev_key = (
+                eco,
+                ev.file_path,
+                ev.line_start,
+                det.get("statement_type"),
+                det.get("imported_module"),
+                det.get("imported_symbol"),
+                det.get("bound_name"),
+                det.get("alias"),
+                det.get("level", 0),
+            )
+            seen_refs.setdefault(ev_key, raw_ref)
+    return sum(seen_refs.values()), bool(seen_refs)
+
+
 def _build_dependency_usage_findings(
     report: IntelligenceReport,
     usage_report: DependencyUsageReport | None,
@@ -44,22 +129,20 @@ def _build_dependency_usage_findings(
         return []
 
     usage_counts: Counter[str] = Counter()
-    total_obs_refs = 0
-    has_known_refs = False
     ambiguous_matches: list[tuple[TechnologyMatch, EvidenceItem, dict[str, Any]]] = []
     imported_not_ref_matches: list[tuple[TechnologyMatch, EvidenceItem, dict[str, Any]]] = []
 
     for match, ev, details in dep_summaries:
         status_label = str(details.get("usage_status", "unknown"))
         usage_counts[status_label] += 1
-        ref_count = details.get("total_references")
-        if isinstance(ref_count, int):
-            total_obs_refs += ref_count
-            has_known_refs = True
         if status_label == "unknown" or bool(details.get("is_ambiguous")):
             ambiguous_matches.append((match, ev, details))
         elif status_label == "imported_not_referenced":
             imported_not_ref_matches.append((match, ev, details))
+
+    total_obs_refs, has_known_refs = _compute_total_observed_references(
+        dep_summaries, usage_report
+    )
 
     counts_dict = dict(sorted(usage_counts.items()))
     summary_parts = [f"{k}={v}" for k, v in counts_dict.items()]
