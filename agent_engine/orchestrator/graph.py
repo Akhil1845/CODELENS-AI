@@ -16,7 +16,6 @@ from agent_engine.checkpoints.approval import (
     ApprovalDecision,
     ApprovalGateResult,
     evaluate_workflow_approval,
-    requires_human_approval,
 )
 from agent_engine.evaluation.evaluator import evaluate_agent_output, evaluate_workflow
 from agent_engine.observability import record_event, utc_iso_now
@@ -533,16 +532,10 @@ class CentralOrchestrator:
             errors.extend(out.get("errors", []))
             logs.extend(events)
 
-        approval_gate = requires_human_approval(
-            "production_deploy" if "devops" in targets else "analysis",
-            state.get("parameters"),
-        )
         return {
             "agent_outputs": outputs,
             "errors": errors,
             "execution_logs": logs,
-            "approval_required": bool(state.get("approval_required"))
-            or bool(approval_gate["requires_approval"]),
         }
 
     async def _dependent_specialists_node(self, state: WorkflowState) -> dict[str, Any]:
