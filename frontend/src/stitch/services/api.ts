@@ -2,7 +2,10 @@ import { STATIC_SERVICES } from '../constants/product';
 import {
   AgentRuntimeItem,
   AsyncHealthState,
+  BackgroundJobItem,
   HealthStatus,
+  OrganizationItem,
+  OrganizationMemberItem,
   ProjectItem,
   ServiceHealthItem,
   UserProfile,
@@ -493,22 +496,169 @@ export async function createProject(input: {
   name: string;
   source: string;
   language?: string;
+  sourceType?: 'github_url' | 'local_directory' | 'zip_upload';
+  branch?: string;
+  zipFile?: File;
 }): Promise<ProjectItem> {
+  if (input.sourceType === 'zip_upload' && input.zipFile) {
+    const created = await requestJson<Record<string, unknown>>('/projects', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: input.name,
+        source_type: 'zip_upload',
+        source_uri: input.zipFile.name,
+        description: input.language ? `Language: ${input.language}` : undefined,
+      }),
+    });
+    const projectId = String(created.id ?? '');
+    const formData = new FormData();
+    formData.append('file', input.zipFile);
+    const token = getAuthToken();
+    const uploadHeaders = new Headers();
+    if (token) {
+      uploadHeaders.set('Authorization', `Bearer ${token}`);
+    }
+    const uploadResp = await fetch(
+      `${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/upload`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: uploadHeaders,
+        body: formData,
+      }
+    );
+    if (!uploadResp.ok) {
+      throw new ApiError(`ZIP upload failed (${uploadResp.status})`, 'http', uploadResp.status);
+    }
+    return {
+      ...mapProjectItem(created),
+      language: input.language,
+    };
+  }
+
   const trimmedSource = input.source.trim();
   const isUrl = /^https?:\/\//i.test(trimmedSource);
+  const resolvedType = input.sourceType ?? (isUrl ? 'github_url' : 'local_directory');
   const item = await requestJson<Record<string, unknown>>('/projects', {
     method: 'POST',
     body: JSON.stringify({
       name: input.name,
-      source_type: isUrl ? 'github_url' : 'local_directory',
+      source_type: resolvedType,
       source_uri: trimmedSource,
       description: input.language ? `Language: ${input.language}` : undefined,
     }),
   });
   return {
     ...mapProjectItem(item),
+    branch: input.branch,
     language: input.language,
   };
+}
+
+export async function fetchOrganizations(): Promise<OrganizationItem[]> {
+  const data = await requestJson<unknown>('/organizations/me');
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      id: String(item.id ?? ''),
+      name: typeof item.name === 'string' ? item.name : '',
+      slug: typeof item.slug === 'string' ? item.slug : '',
+      role: typeof item.role === 'string' ? item.role : 'developer',
+      createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+    }));
+}
+
+export async function createOrganization(name: string): Promise<OrganizationItem> {
+  const item = await requestJson<Record<string, unknown>>('/organizations', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  });
+  return {
+    id: String(item.id ?? ''),
+    name: typeof item.name === 'string' ? item.name : name,
+    slug: typeof item.slug === 'string' ? item.slug : '',
+    role: typeof item.role === 'string' ? item.role : 'owner',
+    createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+  };
+}
+
+export async function fetchOrganizationMembers(
+  organizationId: string
+): Promise<OrganizationMemberItem[]> {
+  const data = await requestJson<unknown>(
+    `/organizations/${encodeURIComponent(organizationId)}/members`
+  );
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      userId: String(item.user_id ?? ''),
+      email: typeof item.email === 'string' ? item.email : '',
+      fullName: typeof item.full_name === 'string' ? item.full_name : '',
+      role: typeof item.role === 'string' ? item.role : 'developer',
+      createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+    }));
+}
+
+export async function addOrganizationMember(
+  organizationId: string,
+  email: string,
+  role: string
+): Promise<OrganizationMemberItem> {
+  const item = await requestJson<Record<string, unknown>>(
+    `/organizations/${encodeURIComponent(organizationId)}/members`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ email, role }),
+    }
+  );
+  return {
+    userId: String(item.user_id ?? ''),
+    email: typeof item.email === 'string' ? item.email : email,
+    fullName: typeof item.full_name === 'string' ? item.full_name : email,
+    role: typeof item.role === 'string' ? item.role : role,
+    createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+  };
+}
+
+function mapBackgroundJob(item: Record<string, unknown>): BackgroundJobItem {
+  return {
+    id: String(item.id ?? ''),
+    projectId: typeof item.project_id === 'string' ? item.project_id : undefined,
+    jobType: typeof item.job_type === 'string' ? item.job_type : 'job',
+    status: typeof item.status === 'string' ? item.status : 'queued',
+    celeryTaskId: typeof item.celery_task_id === 'string' ? item.celery_task_id : undefined,
+    errorMessage: typeof item.error_message === 'string' ? item.error_message : undefined,
+    createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+    updatedAt: typeof item.updated_at === 'string' ? item.updated_at : undefined,
+  };
+}
+
+export async function enqueueProjectIndex(projectId: string): Promise<BackgroundJobItem> {
+  const data = await requestJson<Record<string, unknown>>('/jobs/index', {
+    method: 'POST',
+    body: JSON.stringify({ project_id: projectId }),
+  });
+  return mapBackgroundJob(data);
+}
+
+export async function enqueueProjectWorkflow(
+  projectId: string,
+  instruction = 'Run full LangGraph multi-agent project analysis'
+): Promise<BackgroundJobItem> {
+  const data = await requestJson<Record<string, unknown>>('/jobs/workflow', {
+    method: 'POST',
+    body: JSON.stringify({ project_id: projectId, instruction }),
+  });
+  return mapBackgroundJob(data);
+}
+
+export async function fetchBackgroundJob(jobId: string): Promise<BackgroundJobItem> {
+  const data = await requestJson<Record<string, unknown>>(
+    `/jobs/${encodeURIComponent(jobId)}`
+  );
+  return mapBackgroundJob(data);
 }
 
 export async function fetchAgents(): Promise<AgentRuntimeItem[]> {

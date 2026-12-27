@@ -7,7 +7,12 @@ import { ServerUnreachable } from './ServerUnreachable';
 export function ImportProjectDialog() {
   const { importOpen, setImportOpen, importProject } = useApp();
   const [name, setName] = useState('');
+  const [sourceType, setSourceType] = useState<'github_url' | 'local_directory' | 'zip_upload'>(
+    'github_url'
+  );
   const [source, setSource] = useState('');
+  const [branch, setBranch] = useState('');
+  const [zipFile, setZipFile] = useState<File | null>(null);
   const [language, setLanguage] = useState('TypeScript');
   const [error, setError] = useState<string | null>(null);
   const [unreachable, setUnreachable] = useState(false);
@@ -25,8 +30,16 @@ export function ImportProjectDialog() {
     setError(null);
     setUnreachable(false);
 
-    if (!name.trim() || !source.trim()) {
-      setError('Project name and repository source are required.');
+    if (!name.trim()) {
+      setError('Project name is required.');
+      return;
+    }
+    if (sourceType === 'zip_upload' && !zipFile) {
+      setError('Please select a .zip archive to upload.');
+      return;
+    }
+    if (sourceType !== 'zip_upload' && !source.trim()) {
+      setError('Repository source URL or directory path is required.');
       return;
     }
 
@@ -34,11 +47,16 @@ export function ImportProjectDialog() {
     try {
       await importProject({
         name: name.trim(),
-        source: source.trim(),
+        source: sourceType === 'zip_upload' ? zipFile?.name ?? '' : source.trim(),
         language,
+        sourceType,
+        branch: branch.trim() || undefined,
+        zipFile: zipFile ?? undefined,
       });
       setName('');
       setSource('');
+      setBranch('');
+      setZipFile(null);
       setLanguage('TypeScript');
       setImportOpen(false);
     } catch (err) {
@@ -117,18 +135,73 @@ export function ImportProjectDialog() {
           </div>
 
           <div className="flex flex-col gap-xs">
-            <label htmlFor="import-source" className="font-label text-label-sm text-on-surface">
-              Repository source
+            <label htmlFor="import-type" className="font-label text-label-sm text-on-surface">
+              Source type
             </label>
-            <input
-              id="import-source"
-              type="text"
-              value={source}
-              onChange={(e) => setSource(e.target.value)}
-              placeholder="Repository URL or path"
-              className="h-8 px-sm rounded bg-surface border border-border font-mono text-mono-sm text-on-surface placeholder-on-surface-muted focus:border-accent-text focus:ring-1 focus:ring-accent-text"
-            />
+            <select
+              id="import-type"
+              value={sourceType}
+              onChange={(e) =>
+                setSourceType(e.target.value as 'github_url' | 'local_directory' | 'zip_upload')
+              }
+              className="h-8 pl-sm pr-lg rounded bg-surface border border-border font-body text-body-sm text-on-surface focus:border-accent-text focus:ring-1 focus:ring-accent-text"
+            >
+              <option value="github_url">GitHub URL</option>
+              <option value="local_directory">Local directory</option>
+              <option value="zip_upload">ZIP archive upload</option>
+            </select>
           </div>
+
+          {sourceType === 'zip_upload' ? (
+            <div className="flex flex-col gap-xs">
+              <label htmlFor="import-zip" className="font-label text-label-sm text-on-surface">
+                Archive (.zip)
+              </label>
+              <input
+                id="import-zip"
+                type="file"
+                accept=".zip,application/zip"
+                onChange={(e) => setZipFile(e.target.files?.[0] ?? null)}
+                className="font-body text-body-sm text-on-surface file:mr-sm file:py-1 file:px-sm file:rounded file:border file:border-border-strong file:bg-surface file:text-on-surface file:font-label file:text-label-sm"
+              />
+            </div>
+          ) : (
+            <>
+              <div className="flex flex-col gap-xs">
+                <label htmlFor="import-source" className="font-label text-label-sm text-on-surface">
+                  {sourceType === 'github_url' ? 'GitHub repository URL' : 'Local directory path'}
+                </label>
+                <input
+                  id="import-source"
+                  type="text"
+                  value={source}
+                  onChange={(e) => setSource(e.target.value)}
+                  placeholder={
+                    sourceType === 'github_url'
+                      ? 'https://github.com/org/repo'
+                      : 'D:\\Projects\\my-app'
+                  }
+                  className="h-8 px-sm rounded bg-surface border border-border font-mono text-mono-sm text-on-surface placeholder-on-surface-muted focus:border-accent-text focus:ring-1 focus:ring-accent-text"
+                />
+              </div>
+
+              {sourceType === 'github_url' && (
+                <div className="flex flex-col gap-xs">
+                  <label htmlFor="import-branch" className="font-label text-label-sm text-on-surface">
+                    Branch (optional)
+                  </label>
+                  <input
+                    id="import-branch"
+                    type="text"
+                    value={branch}
+                    onChange={(e) => setBranch(e.target.value)}
+                    placeholder="main"
+                    className="h-8 px-sm rounded bg-surface border border-border font-mono text-mono-sm text-on-surface placeholder-on-surface-muted focus:border-accent-text focus:ring-1 focus:ring-accent-text"
+                  />
+                </div>
+              )}
+            </>
+          )}
 
           <div className="flex flex-col gap-xs">
             <label htmlFor="import-lang" className="font-label text-label-sm text-on-surface">

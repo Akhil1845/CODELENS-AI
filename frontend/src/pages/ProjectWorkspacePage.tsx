@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import * as Tabs from "@radix-ui/react-tabs";
 import { useParams } from "react-router-dom";
@@ -10,10 +11,14 @@ import { RagChatbotPanel } from "@/modules/chatbot/RagChatbotPanel";
 import { SecurityPanel } from "@/modules/security/SecurityPanel";
 import { TestingPanel } from "@/modules/testing/TestingPanel";
 import { codelensApi } from "@/services/api";
+import { enqueueProjectIndex, fetchBackgroundJob } from "@/stitch/services/api";
+import { BackgroundJobItem } from "@/stitch/types";
 
 export function ProjectWorkspacePage() {
   const { projectId } = useParams<{ projectId: string }>();
   const { data: project, isLoading, isError } = useProject(projectId);
+  const [activeJob, setActiveJob] = useState<BackgroundJobItem | null>(null);
+  const [jobError, setJobError] = useState<string | null>(null);
 
   const workflowMutation = useMutation({
     mutationFn: () =>
@@ -22,6 +27,31 @@ export function ProjectWorkspacePage() {
         instruction: "Run full LangGraph multi-agent project analysis",
       }),
   });
+
+  const indexJobMutation = useMutation({
+    mutationFn: () => enqueueProjectIndex(projectId!),
+    onSuccess: (job) => {
+      setJobError(null);
+      setActiveJob(job);
+    },
+    onError: (err) => {
+      setJobError(err instanceof Error ? err.message : "Failed to queue index job.");
+    },
+  });
+
+  useEffect(() => {
+    if (!activeJob || ["completed", "failed", "cancelled"].includes(activeJob.status.toLowerCase())) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void fetchBackgroundJob(activeJob.id)
+        .then((updated) => setActiveJob(updated))
+        .catch(() => {
+          // Keep current state on transient poll error
+        });
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [activeJob]);
 
   if (isLoading) {
     return <p className="font-body text-body-md text-on-surface-muted">Loading project workspace...</p>;
@@ -43,14 +73,42 @@ export function ProjectWorkspacePage() {
             ID: {project.id} &bull; Source: {project.source_type} &bull; Status: {project.status}
           </p>
         </div>
-        <button
-          onClick={() => workflowMutation.mutate()}
-          disabled={workflowMutation.isPending}
-          className="h-8 px-md rounded bg-accent hover:bg-accent-hover disabled:opacity-50 font-label text-label-md text-on-accent"
-        >
-          {workflowMutation.isPending ? "Running LangGraph..." : "Run Full Multi-Agent Workflow"}
-        </button>
+        <div className="flex items-center gap-sm">
+          <button
+            type="button"
+            onClick={() => indexJobMutation.mutate()}
+            disabled={indexJobMutation.isPending}
+            className="h-8 px-md rounded bg-surface border border-border-strong hover:bg-surface-elevated disabled:opacity-50 font-label text-label-md text-on-surface"
+          >
+            {indexJobMutation.isPending ? "Queueing..." : "Queue Re-index"}
+          </button>
+          <button
+            onClick={() => workflowMutation.mutate()}
+            disabled={workflowMutation.isPending}
+            className="h-8 px-md rounded bg-accent hover:bg-accent-hover disabled:opacity-50 font-label text-label-md text-on-accent"
+          >
+            {workflowMutation.isPending ? "Running LangGraph..." : "Run Full Multi-Agent Workflow"}
+          </button>
+        </div>
       </div>
+
+      {jobError && (
+        <div className="rounded border border-border bg-canvas p-sm text-xs text-status-error-text">
+          {jobError}
+        </div>
+      )}
+
+      {activeJob && (
+        <div className="rounded border border-border bg-surface p-sm text-xs flex items-center justify-between gap-sm">
+          <span className="font-mono text-mono-sm text-on-surface">
+            Job {activeJob.id} ({activeJob.jobType}):{" "}
+            <strong className="text-accent-text">{activeJob.status.toUpperCase()}</strong>
+          </span>
+          {activeJob.errorMessage && (
+            <span className="text-status-error-text truncate">{activeJob.errorMessage}</span>
+          )}
+        </div>
+      )}
 
       {workflowMutation.data && (
         <div className="rounded border border-border bg-surface p-md text-xs space-y-1">

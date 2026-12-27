@@ -69,3 +69,32 @@ export interface UserProfile {
 export type AuthTabMode = 'signin' | 'create';
 
 export type AsyncHealthState = 'loading' | 'healthy' | 'degraded' | 'unreachable';
+
+export type ThemeMode = 'light' | 'dark';
+
+export interface OrganizationItem {
+  id: string;
+  name: string;
+  slug: string;
+  role: string;
+  createdAt?: string;
+}
+
+export interface OrganizationMemberItem {
+  userId: string;
+  email: string;
+  fullName: string;
+  role: string;
+  createdAt?: string;
+}
+
+export interface BackgroundJobItem {
+  id: string;
+  projectId?: string;
+  jobType: string;
+  status: string;
+  celeryTaskId?: string;
+  errorMessage?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}

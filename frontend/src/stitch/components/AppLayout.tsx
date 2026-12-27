@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { ChevronsUpDown, LogIn, LogOut, Menu, Search, X } from 'lucide-react';
+import { ChevronsUpDown, LogIn, LogOut, Menu, Moon, Search, Sun, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SearchDialog } from './SearchDialog';
 import { ImportProjectDialog } from './ImportProjectDialog';
@@ -10,6 +10,7 @@ const navItems = [
   { label: 'Projects', to: '/projects' },
   { label: 'Generator', to: '/generator' },
   { label: 'Agents', to: '/agents' },
+  { label: 'Organizations', to: '/organizations' },
   { label: 'Profile', to: '/profile' },
   { label: 'Settings', to: '/settings' },
 ];
@@ -19,6 +20,7 @@ const routeLabelMap: Record<string, string> = {
   '/projects': 'Projects',
   '/generator': 'Generator',
   '/agents': 'Agents',
+  '/organizations': 'Organizations',
   '/profile': 'Profile',
   '/settings': 'Settings',
 };
@@ -40,6 +42,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     setImportOpen,
     mobileNavOpen,
     setMobileNavOpen,
+    theme,
+    toggleTheme,
   } = useApp();
 
   useEffect(() => {
@@ -282,6 +286,19 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-sm shrink-0">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              className="w-8 h-8 rounded border border-border bg-surface hover:bg-surface-elevated flex items-center justify-center text-on-surface-muted hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text transition-colors duration-state-change ease-state-change"
+            >
+              {theme === 'dark' ? (
+                <Sun className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <Moon className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setSearchOpen(true)}

@@ -4,6 +4,7 @@ import {
   AuthTabMode,
   ProjectItem,
   ServiceHealthItem,
+  ThemeMode,
   UserProfile,
 } from '../types';
 import { STATIC_SERVICES } from '../constants/product';
@@ -37,7 +38,13 @@ interface AppContextValue {
     name: string;
     source: string;
     language?: string;
+    sourceType?: 'github_url' | 'local_directory' | 'zip_upload';
+    branch?: string;
+    zipFile?: File;
   }) => Promise<ProjectItem>;
+
+  theme: ThemeMode;
+  toggleTheme: () => void;
 
   healthState: AsyncHealthState;
   healthServices: ServiceHealthItem[];
@@ -77,6 +84,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      return localStorage.getItem('codelens_theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem('codelens_theme', theme);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  }, []);
 
   const refreshHealth = useCallback(async () => {
     setHealthState('loading');
@@ -119,7 +146,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const importProject = useCallback(
-    async (input: { name: string; source: string; language?: string }) => {
+    async (input: {
+      name: string;
+      source: string;
+      language?: string;
+      sourceType?: 'github_url' | 'local_directory' | 'zip_upload';
+      branch?: string;
+      zipFile?: File;
+    }) => {
       const created = await createProject(input);
       setProjects((prev) => [created, ...prev]);
       return created;
@@ -212,6 +246,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setImportOpen,
         mobileNavOpen,
         setMobileNavOpen,
+        theme,
+        toggleTheme,
       }}
     >
       {children}
