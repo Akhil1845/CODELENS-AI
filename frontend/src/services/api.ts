@@ -71,6 +71,21 @@ export const codelensApi = {
     return data;
   },
 
+  listProjectFiles: async (
+    projectId: string
+  ): Promise<
+    Array<{
+      id: string;
+      relative_path: string;
+      language?: string | null;
+      size_bytes: number;
+      sha256: string;
+    }>
+  > => {
+    const { data } = await apiClient.get(`/projects/${projectId}/files`);
+    return data;
+  },
+
   uploadProjectZip: async (projectId: string, file: File) => {
     const form = new FormData();
     form.append("file", file);

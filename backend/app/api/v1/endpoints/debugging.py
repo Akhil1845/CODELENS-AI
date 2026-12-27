@@ -97,6 +97,7 @@ def propose_code_patch(
         file_path=payload.file_path,
         proposed_content=payload.proposed_content,
         reason=payload.reason,
+        db=db,
     )
 
 
@@ -116,6 +117,7 @@ def apply_code_patch(
         project_id=project.id,
         project_path=workspace,
         approved=payload.approved,
+        db=db,
     )
 
 
@@ -134,4 +136,5 @@ def rollback_code_patch(
         patch_id=patch_id,
         project_id=project.id,
         project_path=workspace,
+        db=db,
     )

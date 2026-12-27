@@ -9,6 +9,7 @@ from code_engine.analyzer.static_analyzer import analyze_workspace_code
 from code_engine.debugger.reproducer import reproduce_bug_in_sandbox
 from code_engine.debugger.trace_parser import parse_stack_trace
 from code_engine.execution.executor import CodeExecutor
+from code_engine.traces.js_tracer import build_js_trace_harness, is_js_trace_language
 from code_engine.traces.python_tracer import build_trace_harness, parse_trace_output
 from shared.enums import EvidenceStatus
 from shared.schemas import CodeAnalysisReport, ExecutionRequest, ExecutionResult
@@ -43,19 +44,37 @@ class CodeEngineService:
         max_steps: int = 200,
     ) -> dict:
         validate_project_id(request.project_id)
-        if request.language.lower() != "python" or not request.code:
+        lang_key = request.language.strip().lower()
+        if not request.code:
             return {
                 "project_id": request.project_id,
                 "executed": False,
                 "status": EvidenceStatus.NOT_IMPLEMENTED.value,
                 "steps": [],
                 "stdout": "",
-                "error": "Line-by-line tracing requires inline Python code.",
+                "error": "Line-by-line tracing requires inline code.",
             }
+
+        if lang_key == "python":
+            harness_code = build_trace_harness(request.code, max_steps=max_steps)
+            exec_lang = "python"
+        elif is_js_trace_language(lang_key):
+            harness_code = build_js_trace_harness(request.code, max_steps=max_steps)
+            exec_lang = "javascript"
+        else:
+            return {
+                "project_id": request.project_id,
+                "executed": False,
+                "status": EvidenceStatus.NOT_IMPLEMENTED.value,
+                "steps": [],
+                "stdout": "",
+                "error": f"Step-by-step tracing is implemented for Python and JavaScript; '{request.language}' supports full sandbox execution only.",
+            }
+
         harness_req = ExecutionRequest(
             project_id=request.project_id,
-            language="python",
-            code=build_trace_harness(request.code, max_steps=max_steps),
+            language=exec_lang,
+            code=harness_code,
             timeout_seconds=request.timeout_seconds,
             network_disabled=True,
         )

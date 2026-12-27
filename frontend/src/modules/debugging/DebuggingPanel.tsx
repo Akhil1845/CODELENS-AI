@@ -162,10 +162,13 @@ export function DebuggingPanel({ projectId }: { projectId: string }) {
             <button
               type="button"
               onClick={() => stepTraceMutation.mutate()}
-              disabled={stepTraceMutation.isPending || language !== "python"}
+              disabled={
+                stepTraceMutation.isPending ||
+                (language !== "python" && language !== "javascript")
+              }
               className="h-8 px-3 rounded border border-border-strong bg-surface hover:bg-surface-elevated disabled:opacity-50 font-label text-label-sm text-on-surface"
             >
-              {stepTraceMutation.isPending ? "Tracing..." : "Step-by-Step Trace (Python)"}
+              {stepTraceMutation.isPending ? "Tracing..." : "Step-by-Step Trace"}
             </button>
           </div>
 

@@ -1,9 +1,14 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { PasswordStrengthBar } from "@/stitch/components/PasswordStrengthBar";
 import { ResetPasswordPage } from "@/pages/ResetPasswordPage";
 import { ProfilePage } from "@/pages/ProfilePage";
+import { ProjectsPage } from "@/pages/ProjectsPage";
+import { OrganizationsPage } from "@/pages/OrganizationsPage";
+import { SecurityPanel } from "@/modules/security/SecurityPanel";
+import { DebuggingPanel } from "@/modules/debugging/DebuggingPanel";
 import { AppProvider } from "@/stitch/context/AppContext";
 
 vi.mock("@/stitch/services/api", async () => {
@@ -55,5 +60,46 @@ describe("Stitch Auth & Profile Pages", () => {
 
     expect(screen.getByText("You are signed out")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+  });
+
+
+  it("renders ProjectsPage and OrganizationsPage", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <AppProvider>
+            <ProjectsPage />
+          </AppProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(screen.getByText("Projects")).toBeInTheDocument();
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <AppProvider>
+            <OrganizationsPage />
+          </AppProvider>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(screen.getByText("Organizations")).toBeInTheDocument();
+  });
+
+  it("renders SecurityPanel and DebuggingPanel with SBOM and Patch controls", () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <SecurityPanel projectId="proj_test" />
+          <DebuggingPanel projectId="proj_test" />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(screen.getByRole("button", { name: "Generate SBOM" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Step-by-Step Trace" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Propose Patch Diff" })).toBeInTheDocument();
   });
 });

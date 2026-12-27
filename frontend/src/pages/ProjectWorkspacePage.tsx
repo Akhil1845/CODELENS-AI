@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import * as Tabs from "@radix-ui/react-tabs";
 import { useParams } from "react-router-dom";
 import { useProject } from "@/hooks/useCodeLensQueries";
@@ -17,6 +17,11 @@ import { BackgroundJobItem } from "@/stitch/types";
 export function ProjectWorkspacePage() {
   const { projectId } = useParams<{ projectId: string }>();
   const { data: project, isLoading, isError } = useProject(projectId);
+  const { data: projectFiles = [], isLoading: filesLoading } = useQuery({
+    queryKey: ["project-files", projectId],
+    queryFn: () => codelensApi.listProjectFiles(projectId!),
+    enabled: Boolean(projectId),
+  });
   const [activeJob, setActiveJob] = useState<BackgroundJobItem | null>(null);
   const [jobError, setJobError] = useState<string | null>(null);
 
@@ -123,6 +128,7 @@ export function ProjectWorkspacePage() {
         <Tabs.List className="flex flex-wrap gap-1 rounded border border-border bg-surface p-1.5">
           {[
             { id: "intelligence", label: "Intelligence" },
+            { id: "files", label: `Files (${projectFiles.length})` },
             { id: "code", label: "Code Analyzer" },
             { id: "debug", label: "Debug & Sandbox" },
             { id: "security", label: "Security QA" },
@@ -143,6 +149,50 @@ export function ProjectWorkspacePage() {
         <div className="rounded border border-border bg-surface p-5">
           <Tabs.Content value="intelligence">
             <ProjectAnalysisPanel projectId={project.id} />
+          </Tabs.Content>
+          <Tabs.Content value="files">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-title text-title-md text-on-surface">Synced Project Files</h3>
+                <span className="font-mono text-mono-sm text-on-surface-muted">
+                  {projectFiles.length} files
+                </span>
+              </div>
+              {filesLoading ? (
+                <p className="font-body text-body-sm text-on-surface-muted">Loading files...</p>
+              ) : projectFiles.length === 0 ? (
+                <p className="font-body text-body-sm text-on-surface-muted">
+                  No indexed files yet. Click Queue Re-index above to index this workspace.
+                </p>
+              ) : (
+                <div className="border border-border rounded overflow-x-auto max-h-96">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="h-9 border-b border-border bg-canvas text-on-surface-muted">
+                        <th className="px-3 font-medium">Path</th>
+                        <th className="px-3 font-medium">Language</th>
+                        <th className="px-3 font-medium text-right">Size (bytes)</th>
+                        <th className="px-3 font-medium">SHA-256</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {projectFiles.map((f) => (
+                        <tr key={f.id} className="h-8 hover:bg-surface-elevated">
+                          <td className="px-3 font-mono text-on-surface">{f.relative_path}</td>
+                          <td className="px-3 text-on-surface-muted">{f.language ?? "—"}</td>
+                          <td className="px-3 font-mono text-right text-on-surface-muted">
+                            {f.size_bytes.toLocaleString()}
+                          </td>
+                          <td className="px-3 font-mono text-on-surface-muted">
+                            {f.sha256.slice(0, 12)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </Tabs.Content>
           <Tabs.Content value="code">
             <CodeAnalyzerPanel projectId={project.id} />

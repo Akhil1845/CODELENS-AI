@@ -156,3 +156,12 @@ def test_polyglot_ast_and_patch_approval_lifecycle(tmp_path: Path) -> None:
     )
     assert rolled["status"] == "rolled_back"
     assert "a - b" in target.read_text(encoding="utf-8")
+
+
+
+def test_js_trace_harness_builds_instrumented_script() -> None:
+    from code_engine.traces.js_tracer import build_js_trace_harness
+
+    script = build_js_trace_harness("const a = 1;\nconst b = a + 2;\nconsole.log(b);\n", max_steps=25)
+    assert "_snap(" in script
+    assert "console.log" in script
