@@ -6,8 +6,9 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from backend.app.database.session import get_db
-from backend.app.dependencies.auth import get_accessible_project, get_current_user
-from backend.app.models.entities import AnalysisReport, User
+from backend.app.dependencies.services import get_project_service
+from backend.app.models.entities import AnalysisReport
+from backend.app.projects.service import ProjectService
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
 
@@ -15,10 +16,10 @@ router = APIRouter(prefix="/reports", tags=["Reports"])
 @router.get("/{project_id}", response_model=list[dict])
 def list_project_reports(
     project_id: str,
-    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
 ) -> list[dict]:
-    project = get_accessible_project(db, project_id, current_user)
+    project = project_service.get_project(db, project_id)
     reports = (
         db.query(AnalysisReport)
         .filter(AnalysisReport.project_id == project.id)

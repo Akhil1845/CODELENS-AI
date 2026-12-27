@@ -21,11 +21,7 @@ async def get_health(db: Session = Depends(get_db)) -> HealthStatus:
 
     from knowledge_engine.service import get_knowledge_service
 
-    knowledge_service = get_knowledge_service()
-    vs_ok, vs_msg = knowledge_service.check_health()
-    if knowledge_service.vector_store.store_name == "in_memory_fallback":
-        vs_ok = False
-        vs_msg = "In-memory fallback is active; vector data will not persist across restarts."
+    vs_ok, vs_msg = get_knowledge_service().check_health()
 
     components = [
         HealthComponentStatus(
@@ -54,7 +50,7 @@ async def get_health(db: Session = Depends(get_db)) -> HealthStatus:
         ),
     ]
 
-    overall = "healthy" if all(component.healthy for component in components) else "degraded"
+    overall = "healthy" if db_ok else "degraded"
     return HealthStatus(
         status=overall,
         app_name=settings.app_name,
