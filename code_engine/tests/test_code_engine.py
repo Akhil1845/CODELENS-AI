@@ -47,3 +47,47 @@ def test_sandbox_never_executes_untrusted_code_on_host_when_docker_absent() -> N
         )
         assert res.executed is False
         assert res.status == EvidenceStatus.BLOCKED
+
+
+
+def test_python_trace_harness_and_bug_reproducer(tmp_path: Path) -> None:
+    from code_engine.execution.executor import CodeExecutor
+    from code_engine.traces.python_tracer import build_trace_harness, parse_trace_output
+    from shared.schemas import ExecutionResult
+
+    harness = build_trace_harness("x = 2\ny = x + 3\nprint(y)\n", max_steps=50)
+    assert "sys.settrace" in harness
+
+    parsed = parse_trace_output(
+        '{"steps": [{"step": 1, "event": "line", "line": 1, "locals": {"x": 2}}], "stdout": "5\\n", "error": null}'
+    )
+    assert len(parsed["steps"]) == 1
+    assert parsed["stdout"] == "5\n"
+
+    class _FakeExecutor(CodeExecutor):
+        def run(self, request: ExecutionRequest, project_path: Path | None = None) -> ExecutionResult:
+            return ExecutionResult(
+                project_id=request.project_id,
+                executed=True,
+                exit_code=1,
+                stdout="",
+                stderr=(
+                    "Traceback (most recent call last):\n"
+                    '  File "_sandbox_entry.py", line 1, in <module>\n'
+                    "ZeroDivisionError: division by zero\n"
+                ),
+                status=EvidenceStatus.RUNTIME_VERIFIED,
+                sandbox_backend="docker",
+            )
+
+    service = CodeEngineService(executor=_FakeExecutor())
+    repro = service.reproduce_bug(
+        project_id="proj_code_2",
+        project_path=tmp_path,
+        bug_description="Division by zero in calculator",
+        reproduction_code="print(1 / 0)",
+    )
+    assert repro["reproduced"] is True
+    assert repro["status"] == EvidenceStatus.RUNTIME_VERIFIED.value
+    assert repro["exception_type"] == "ZeroDivisionError"
+    assert "def test_reproduced_bug" in (repro["minimal_test_draft"] or "")

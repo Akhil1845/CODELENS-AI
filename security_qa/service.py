@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from security_qa.dependencies.sbom import generate_project_sbom
 from security_qa.dependencies.scanner import run_trivy_dependency_scan
 from security_qa.licenses.scanner import check_project_license
 from security_qa.secrets.scanner import scan_secrets
@@ -76,6 +77,10 @@ class SecurityQAService:
     ) -> dict[str, object]:
         pid = validate_project_id(project_id)
         return generate_pytest_drafts(pid, Path(project_path).resolve(), target_file=target_file)
+
+    def generate_sbom(self, project_id: str, project_path: Path | str) -> dict[str, object]:
+        pid = validate_project_id(project_id)
+        return generate_project_sbom(pid, Path(project_path).resolve())
 
 
 @lru_cache(maxsize=1)

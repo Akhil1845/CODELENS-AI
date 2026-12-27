@@ -53,3 +53,24 @@ def execute_code_sandboxed(
         network_disabled=True,
     )
     return get_code_engine().execute_sandboxed(req, project_path=workspace)
+
+
+@router.post("/trace", response_model=dict)
+def trace_code_sandboxed(
+    payload: CodeExecuteRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    project = get_accessible_project(
+        db, payload.project_id, current_user, require_write=True
+    )
+    workspace = resolve_project_workspace(project)
+    req = ExecutionRequest(
+        project_id=project.id,
+        language=payload.language,
+        entrypoint=payload.entrypoint,
+        code=payload.code,
+        timeout_seconds=payload.timeout_seconds,
+        network_disabled=True,
+    )
+    return get_code_engine().trace_sandboxed(req, project_path=workspace)

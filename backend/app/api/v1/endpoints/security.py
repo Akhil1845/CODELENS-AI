@@ -32,3 +32,14 @@ def run_security_scan(
     report = get_security_qa_service().scan_project(project.id, workspace)
     _coordinator.persist_security_report(db, project, report)
     return report
+
+
+@router.post("/sbom", response_model=dict)
+def generate_sbom(
+    payload: ProjectScopedRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    project = get_accessible_project(db, payload.project_id, current_user)
+    workspace = resolve_project_workspace(project)
+    return get_security_qa_service().generate_sbom(project.id, workspace)
