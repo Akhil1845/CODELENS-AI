@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,7 @@ from backend.app.models.entities import (
     AgentResult,
     AnalysisReport,
     Approval,
+    ChatMessage,
     Conversation,
     Deployment,
     Document,
@@ -21,6 +22,7 @@ from backend.app.models.entities import (
     Project,
 )
 from shared.enums import AgentStatus, EvidenceStatus
+from shared.exceptions import ResourceNotFoundError
 from shared.schemas import IntelligenceReport, SecurityScanReport
 from shared.utilities import wrap_untrusted_content
 
@@ -273,6 +275,8 @@ class BackendModuleCoordinator:
                 .filter(Conversation.id == conversation_id, Conversation.project_id == project.id)
                 .first()
             )
+            if not convo or convo.user_id != user_id:
+                raise ResourceNotFoundError("Conversation not found.")
         if not convo:
             convo = Conversation(
                 project_id=project.id,
@@ -293,6 +297,23 @@ class BackendModuleCoordinator:
             }
         )
         convo.messages = messages
+        message_time = datetime.now(UTC)
+        convo.chat_messages.extend(
+            [
+                ChatMessage(
+                    role="user",
+                    content=question,
+                    citations=[],
+                    created_at=message_time,
+                ),
+                ChatMessage(
+                    role="assistant",
+                    content=answer,
+                    citations=[citation.model_dump(mode="json") for citation in retrieval.citations],
+                    created_at=message_time + timedelta(microseconds=1),
+                ),
+            ]
+        )
         db.commit()
         db.refresh(convo)
 

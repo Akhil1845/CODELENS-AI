@@ -2,6 +2,10 @@
 
 ## Windows PowerShell Setup
 
+For the complete backend API, PostgreSQL, Redis, ChromaDB, Celery, migration,
+verification, and troubleshooting steps, follow the
+[Backend Startup and Database Guide](../../backend/README.md).
+
 1. Ensure Python 3.12+ and Node.js 22+ are installed.
 2. Run the automated setup script:
    ```powershell

@@ -37,6 +37,7 @@ class RepositoryImportManager:
         description: str | None = None,
         branch: str | None = None,
         owner_id: str | None = None,
+        organization_id: str | None = None,
     ) -> tuple[Project, dict[str, str | int | None]]:
         project = self.project_service.create_project(
             db,
@@ -45,6 +46,7 @@ class RepositoryImportManager:
             description=description,
             source_uri=source_uri,
             owner_id=owner_id,
+            organization_id=organization_id,
         )
         workspace = Path(project.workspace_path or self.storage.get_project_dir(project.id))
         details: dict[str, str | int | None] = {"source_type": source_type.value}
@@ -98,6 +100,15 @@ class RepositoryImportManager:
         content: bytes,
     ) -> int:
         archive_path = self.storage.save_upload_bytes(project.id, filename, content)
+        return self.import_zip_path(db, project=project, archive_path=archive_path)
+
+    def import_zip_path(
+        self,
+        db: Session,
+        *,
+        project: Project,
+        archive_path: Path,
+    ) -> int:
         self.storage.safe_extract_zip(archive_path, project.id)
         project.status = "ingested"
         file_count = self.project_service.sync_project_files_metadata(db, project)
