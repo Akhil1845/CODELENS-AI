@@ -69,3 +69,18 @@ def test_serialize_workflow_response_interrupted_state() -> None:
     assert payload["approval_status"] == ApprovalStatus.PENDING.value
     assert payload["approval_gate"] == {"requires_approval": True, "status": "pending"}
     assert payload["interrupt_payload"]["task_id"] == "task_int"
+
+
+def test_serialize_finalized_paused_result_from_execute() -> None:
+    gate = {"requires_approval": True, "reason": "production"}
+    envelope = serialize_workflow_response(
+        {
+            "status": "blocked",
+            "awaiting_approval": True,
+            "approval_gate": gate,
+            "interrupts": [{"type": "approval_required", "approval_gate": gate}],
+        }
+    )
+    assert envelope["interrupted"] is True
+    assert envelope["approval_status"] == "pending"
+    assert envelope["interrupt_payload"]["approval_gate"] == gate

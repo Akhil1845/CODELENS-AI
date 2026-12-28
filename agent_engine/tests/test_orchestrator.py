@@ -428,8 +428,16 @@ async def test_human_approval_gate_stateless_and_checkpointer_interrupt() -> Non
         parameters={"require_approval": True},
         thread_id="approval-thread-1",
     )
-    assert "__interrupt__" in paused
+    assert "__interrupt__" not in paused
+    assert paused["status"] == AgentStatus.BLOCKED.value
+    assert paused["approval_status"] == ApprovalStatus.PENDING.value
+    assert paused["awaiting_approval"] is True
+    assert paused["thread_id"] == "approval-thread-1"
+    assert paused["approval_gate"]["requires_approval"] is True
     assert ran == []
+
+    with pytest.raises(ValueError, match="No workflow is awaiting approval"):
+        await interrupting.resume_approval(thread_id="unknown-thread", approved=True)
 
     resumed = await interrupting.resume_approval(
         thread_id="approval-thread-1",
@@ -849,3 +857,28 @@ async def test_auto_route_falls_back_to_capabilities_without_intent() -> None:
     )
     assert result["routing_reason"] == "capability_keyword_routing"
     assert list(result["agent_outputs"]) == ["security"]
+
+
+async def test_retry_and_timeout_parameters_override_defaults() -> None:
+    attempts: list[int] = []
+
+    async def _flaky(agent_input: AgentInput) -> AgentOutput:
+        attempts.append(1)
+        await asyncio.sleep(0.5 if len(attempts) == 1 else 0)
+        return AgentOutput(
+            agent_id="flaky", status=AgentStatus.COMPLETED, project_id=agent_input.project_id
+        )
+
+    registry = AgentRegistry()
+    registry.register(_StubAgent("flaky", fn=_flaky))
+    result = await CentralOrchestrator(registry=registry).execute(
+        project_id="proj_param_retry",
+        project_path=None,
+        instruction="flaky",
+        requested_agents=["flaky"],
+        parameters={"max_retries": 1, "timeout_seconds": 0.1},
+    )
+    assert result["retry_config"]["max_retries"] == 1
+    assert result["retry_config"]["default_timeout_seconds"] == 0.1
+    assert result["agent_outputs"]["flaky"]["status"] == AgentStatus.COMPLETED.value
+    assert len(attempts) == 2

@@ -79,6 +79,9 @@ def _normalize_interrupt(raw_interrupt: Any) -> Any:
 def serialize_workflow_response(state: dict[str, Any]) -> dict[str, Any]:
     """Convert a ``CentralOrchestrator.execute()`` result into a stable API dict."""
     raw_interrupt = state.get("__interrupt__")
+    if raw_interrupt is None and state.get("awaiting_approval"):
+        # CentralOrchestrator.execute() finalizes interrupts into ``interrupts``.
+        raw_interrupt = state.get("interrupts") or [state.get("approval_gate") or {}]
     interrupted = raw_interrupt is not None
     interrupt_payload = _normalize_interrupt(raw_interrupt) if interrupted else None
 

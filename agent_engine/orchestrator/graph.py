@@ -23,6 +23,7 @@ from agent_engine.observability import record_event, utc_iso_now
 from agent_engine.orchestrator.intent import classify_intent
 from agent_engine.registry.bootstrap import register_default_agents
 from agent_engine.registry.registry import AgentRegistry, get_agent_registry
+from agent_engine.settings import get_agent_settings
 from agent_engine.state.workflow_state import RetryConfig, WorkflowState
 from agent_engine.workflows.definitions import (
     DEFAULT_ANALYSIS_WORKFLOW,
@@ -684,6 +685,34 @@ class CentralOrchestrator:
             return None
         return {"configurable": {"thread_id": thread_id or uuid.uuid4().hex}}
 
+    @staticmethod
+    def _finalize_result(result: dict[str, Any], thread_id: str | None) -> dict[str, Any]:
+        """Make paused (interrupted) runs explicit and JSON-serializable for callers."""
+        final = dict(result)
+        if thread_id:
+            final["thread_id"] = thread_id
+        interrupts = final.pop("__interrupt__", None)
+        if interrupts:
+            payloads = [getattr(item, "value", item) for item in interrupts]
+            gate = next(
+                (p.get("approval_gate") for p in payloads if isinstance(p, dict)), None
+            ) or {}
+            final.update(
+                {
+                    "status": AgentStatus.BLOCKED.value,
+                    "approval_required": True,
+                    "approval_status": ApprovalStatus.PENDING.value,
+                    "approval_gate": gate,
+                    "awaiting_approval": True,
+                    "interrupts": payloads,
+                    "summary": (
+                        "Workflow paused awaiting human approval; resume with "
+                        f"thread_id='{thread_id}'. No agents have run yet."
+                    ),
+                }
+            )
+        return final
+
     async def execute(
         self,
         *,
@@ -704,6 +733,12 @@ class CentralOrchestrator:
         params = dict(parameters or {})
         if workflow_name is not None and "workflow_name" not in params:
             params["workflow_name"] = workflow_name
+        if max_retries is None and params.get("max_retries") is not None:
+            max_retries = int(params["max_retries"])
+        if retry_backoff_seconds is None and params.get("retry_backoff_seconds") is not None:
+            retry_backoff_seconds = float(params["retry_backoff_seconds"])
+        if default_timeout_seconds is None and params.get("timeout_seconds") is not None:
+            default_timeout_seconds = float(params["timeout_seconds"])
         retry_cfg = RetryConfig(
             max_retries=(
                 max_retries if max_retries is not None else self.default_retry_config.max_retries
@@ -756,10 +791,14 @@ class CentralOrchestrator:
             "status": AgentStatus.RUNNING.value,
             "started_at": utc_iso_now(),
         }
+        if self._checkpointer and not thread_id:
+            thread_id = task_id
         config = self._build_config(thread_id)
         if config is not None:
-            return await self._graph.ainvoke(initial_state, config=config)
-        return await self._graph.ainvoke(initial_state)
+            result = await self._graph.ainvoke(initial_state, config=config)
+        else:
+            result = await self._graph.ainvoke(initial_state)
+        return self._finalize_result(result, thread_id)
 
     async def resume_approval(
         self,
@@ -773,12 +812,26 @@ class CentralOrchestrator:
         if not self._checkpointer:
             raise ValueError("Cannot resume approval without a configured LangGraph checkpointer.")
         decision = ApprovalDecision(approved=approved, actor=actor, reason=reason)
-        return await self._graph.ainvoke(
+        config = {"configurable": {"thread_id": thread_id}}
+        snapshot = await self._graph.aget_state(config)
+        if not snapshot.next:
+            raise ValueError(f"No workflow is awaiting approval for thread_id '{thread_id}'.")
+        result = await self._graph.ainvoke(
             Command(resume=decision.model_dump(mode="json")),
-            config={"configurable": {"thread_id": thread_id}},
+            config=config,
         )
+        return self._finalize_result(result, thread_id)
 
 
 @lru_cache(maxsize=1)
 def get_orchestrator() -> CentralOrchestrator:
-    return CentralOrchestrator()
+    """Process-wide orchestrator using env defaults and an in-memory approval checkpointer."""
+    from langgraph.checkpoint.memory import MemorySaver
+
+    settings = get_agent_settings()
+    return CentralOrchestrator(
+        max_retries=settings.agent_max_retries,
+        retry_backoff_seconds=settings.agent_retry_backoff_seconds,
+        default_timeout_seconds=settings.agent_default_timeout_seconds,
+        checkpointer=MemorySaver(),
+    )
