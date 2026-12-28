@@ -954,3 +954,32 @@ async def test_on_event_streams_progress_and_listener_errors_are_contained() -> 
         on_event=_broken,
     )
     assert ok["status"] == AgentStatus.COMPLETED.value
+
+
+async def test_agent_memory_feeds_previous_runs_into_agent_context() -> None:
+    from agent_engine.memory.agent_memory import AgentMemory
+
+    seen_memory: list[list[dict[str, Any]]] = []
+
+    async def _capture(agent_input: AgentInput) -> AgentOutput:
+        seen_memory.append(list(agent_input.context.get("memory") or []))
+        return AgentOutput(
+            agent_id="alpha", status=AgentStatus.COMPLETED, project_id=agent_input.project_id
+        )
+
+    registry = AgentRegistry()
+    registry.register(_StubAgent("alpha", fn=_capture))
+    memory = AgentMemory(max_runs=2)
+    orchestrator = CentralOrchestrator(registry=registry, memory=memory)
+    for i in range(3):
+        await orchestrator.execute(
+            project_id="proj_memory",
+            project_path=None,
+            instruction=f"run {i}",
+            requested_agents=["alpha"],
+        )
+    assert seen_memory[0] == []
+    assert seen_memory[1][0]["instruction"] == "run 0"
+    assert seen_memory[1][0]["agent_statuses"] == {"alpha": AgentStatus.COMPLETED.value}
+    assert [r["instruction"] for r in memory.recent("proj_memory")] == ["run 1", "run 2"]
+    assert memory.recent("other_project") == []

@@ -19,6 +19,7 @@ from agent_engine.checkpoints.approval import (
     evaluate_workflow_approval,
 )
 from agent_engine.evaluation.evaluator import evaluate_agent_output, evaluate_workflow
+from agent_engine.memory.agent_memory import AgentMemory
 from agent_engine.observability import (
     EventListener,
     progress_from_events,
@@ -62,7 +63,9 @@ class CentralOrchestrator:
         retry_backoff_seconds: float = 0.0,
         default_timeout_seconds: float | None = None,
         checkpointer: Any = None,
+        memory: AgentMemory | None = None,
     ) -> None:
+        self.memory = memory
         self.registry = registry or register_default_agents(get_agent_registry())
         self.default_retry_config = RetryConfig(
             max_retries=max_retries,
@@ -335,6 +338,7 @@ class CentralOrchestrator:
             context={
                 "intelligence_report": state.get("intelligence_report"),
                 "agent_outputs": state.get("agent_outputs", {}),
+                "memory": state.get("memory_context", []),
             },
             parameters=params,
             timeout_seconds=clamped_input_timeout,
@@ -874,6 +878,7 @@ class CentralOrchestrator:
             "summary": "",
             "status": AgentStatus.RUNNING.value,
             "started_at": utc_iso_now(),
+            "memory_context": self.memory.recent(pid) if self.memory else [],
         }
         if self._checkpointer and not thread_id:
             thread_id = task_id
@@ -882,7 +887,7 @@ class CentralOrchestrator:
             result = await self._graph.ainvoke(initial_state, config=config)
         else:
             result = await self._graph.ainvoke(initial_state)
-        return self._finalize_result(result, thread_id)
+        return self._remember(self._finalize_result(result, thread_id))
 
     async def resume_approval(
         self,
@@ -904,7 +909,12 @@ class CentralOrchestrator:
             Command(resume=decision.model_dump(mode="json")),
             config=config,
         )
-        return self._finalize_result(result, thread_id)
+        return self._remember(self._finalize_result(result, thread_id))
+
+    def _remember(self, result: dict[str, Any]) -> dict[str, Any]:
+        if self.memory is not None:
+            self.memory.record(result)
+        return result
 
 
 @lru_cache(maxsize=1)
@@ -918,4 +928,5 @@ def get_orchestrator() -> CentralOrchestrator:
         retry_backoff_seconds=settings.agent_retry_backoff_seconds,
         default_timeout_seconds=settings.agent_default_timeout_seconds,
         checkpointer=MemorySaver(),
+        memory=AgentMemory(max_runs=settings.agent_memory_max_runs),
     )
