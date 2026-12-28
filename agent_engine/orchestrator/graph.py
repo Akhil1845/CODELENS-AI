@@ -19,7 +19,14 @@ from agent_engine.checkpoints.approval import (
     evaluate_workflow_approval,
 )
 from agent_engine.evaluation.evaluator import evaluate_agent_output, evaluate_workflow
-from agent_engine.observability import record_event, utc_iso_now
+from agent_engine.observability import (
+    EventListener,
+    progress_from_events,
+    record_event,
+    reset_event_listener,
+    set_event_listener,
+    utc_iso_now,
+)
 from agent_engine.orchestrator.intent import classify_intent
 from agent_engine.registry.bootstrap import register_default_agents
 from agent_engine.registry.registry import AgentRegistry, get_agent_registry
@@ -725,6 +732,9 @@ class CentralOrchestrator:
     def _finalize_result(result: dict[str, Any], thread_id: str | None) -> dict[str, Any]:
         """Make paused (interrupted) runs explicit and JSON-serializable for callers."""
         final = dict(result)
+        final["progress"] = progress_from_events(
+            list(final.get("execution_logs", [])), list(final.get("execution_plan", []))
+        )
         if thread_id:
             final["thread_id"] = thread_id
         interrupts = final.pop("__interrupt__", None)
@@ -764,6 +774,44 @@ class CentralOrchestrator:
         provider: str | None = None,
         model: str | None = None,
         thread_id: str | None = None,
+        on_event: EventListener | None = None,
+    ) -> dict[str, Any]:
+        """Run the workflow. ``on_event`` receives every structured event as it is recorded."""
+        token = set_event_listener(on_event) if on_event is not None else None
+        try:
+            return await self._execute(
+                project_id=project_id,
+                project_path=project_path,
+                instruction=instruction,
+                requested_agents=requested_agents,
+                workflow_name=workflow_name,
+                parameters=parameters,
+                max_retries=max_retries,
+                retry_backoff_seconds=retry_backoff_seconds,
+                default_timeout_seconds=default_timeout_seconds,
+                provider=provider,
+                model=model,
+                thread_id=thread_id,
+            )
+        finally:
+            if token is not None:
+                reset_event_listener(token)
+
+    async def _execute(
+        self,
+        *,
+        project_id: str,
+        project_path: str | None,
+        instruction: str,
+        requested_agents: list[str] | None,
+        workflow_name: str | None,
+        parameters: dict[str, Any] | None,
+        max_retries: int | None,
+        retry_backoff_seconds: float | None,
+        default_timeout_seconds: float | None,
+        provider: str | None,
+        model: str | None,
+        thread_id: str | None,
     ) -> dict[str, Any]:
         pid = validate_project_id(project_id)
         params = dict(parameters or {})

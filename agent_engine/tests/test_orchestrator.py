@@ -924,3 +924,33 @@ async def test_aggregate_lists_unapplied_proposals_as_pending_actions() -> None:
     )
     assert plain["pending_actions"] == []
     assert plain["fix_verification"] == {}
+
+
+async def test_on_event_streams_progress_and_listener_errors_are_contained() -> None:
+    registry = AgentRegistry()
+    registry.register(_StubAgent("alpha"))
+    registry.register(_StubAgent("beta"))
+    seen: list[str] = []
+    result = await CentralOrchestrator(registry=registry).execute(
+        project_id="proj_progress",
+        project_path=None,
+        instruction="stream",
+        requested_agents=["alpha", "beta"],
+        on_event=lambda event: seen.append(event["event"]),
+    )
+    assert seen[0] == "workflow_started" and seen[-1] == "workflow_completed"
+    assert seen.count("agent_completed") == 2
+    assert result["progress"]["finished_agents"] == 2
+    assert result["progress"]["percent"] == 100.0
+
+    def _broken(_: dict[str, Any]) -> None:
+        raise RuntimeError("listener down")
+
+    ok = await CentralOrchestrator(registry=registry).execute(
+        project_id="proj_progress",
+        project_path=None,
+        instruction="stream",
+        requested_agents=["alpha"],
+        on_event=_broken,
+    )
+    assert ok["status"] == AgentStatus.COMPLETED.value
