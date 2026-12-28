@@ -34,3 +34,41 @@ def test_list_project_files_skips_vendored_dirs(tmp_path: Path) -> None:
     (tmp_path / "node_modules" / "b.js").write_text("", encoding="utf-8")
     assert list_project_files(tmp_path) == ["src/a.py"]
     assert list_project_files(tmp_path, "**/*.js") == []
+
+
+def test_patch_tools_build_diffs_and_reject_escapes(tmp_path: Path) -> None:
+    from agent_engine.tools.patch_tools import parse_file_blocks, proposals_from_llm_text
+
+    (tmp_path / "app.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    llm_text = (
+        "Here is the fix.\n"
+        "```python path=app.py\ndef add(a, b):\n    return a + b\n```\n"
+        "Use + instead of -.\n"
+        "```python path=tests/test_app.py\nfrom app import add\n\n\n"
+        "def test_add():\n    assert add(1, 2) == 3\n```\n"
+        "New regression test.\n"
+        "```text path=../escape.txt\nnope\n```\n"
+    )
+    assert [p for p, _ in parse_file_blocks(llm_text)] == [
+        "app.py",
+        "tests/test_app.py",
+        "../escape.txt",
+    ]
+    proposals, errors = proposals_from_llm_text(tmp_path, llm_text)
+    by_path = {p.file_path: p for p in proposals}
+    assert by_path["app.py"].change_type == "modify"
+    assert "-    return a - b" in by_path["app.py"].diff
+    assert "+    return a + b" in by_path["app.py"].diff
+    assert by_path["app.py"].explanation == "Use + instead of -."
+    assert by_path["tests/test_app.py"].change_type == "create"
+    assert all(p.applied is False and p.requires_approval for p in proposals)
+    assert len(errors) == 1 and "outside project" in errors[0]
+    assert (tmp_path / "app.py").read_text(encoding="utf-8").endswith("a - b\n")
+    assert not (tmp_path / "tests").exists()
+
+
+def test_parse_file_blocks_handles_text_without_blocks() -> None:
+    from agent_engine.tools.patch_tools import parse_file_blocks
+
+    assert parse_file_blocks("no code here") == []
+    assert parse_file_blocks("```python\nprint(1)\n```") == []
