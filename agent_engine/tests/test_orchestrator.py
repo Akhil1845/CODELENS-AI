@@ -681,3 +681,26 @@ async def test_rag_partial_without_indexed_files_stays_unindexed() -> None:
         requested_agents=["rag_discovery"],
     )
     assert result["rag_indexed"] is False
+
+
+
+
+async def test_agent_outputs_carry_task_id() -> None:
+    registry = AgentRegistry()
+    registry.register(_StubAgent("alpha"))
+
+    async def _boom(agent_input: AgentInput) -> AgentOutput:
+        raise RuntimeError("explode")
+
+    registry.register(_StubAgent("beta", fn=_boom))
+    orchestrator = CentralOrchestrator(registry=registry)
+    result = await orchestrator.execute(
+        project_id="proj_task_ids",
+        project_path=None,
+        instruction="Run stubs",
+        requested_agents=["alpha", "beta"],
+    )
+    task_id = result["task_id"]
+    assert result["agent_outputs"]["alpha"]["task_id"] == task_id
+    assert result["agent_outputs"]["beta"]["task_id"] == task_id
+    assert result["agent_outputs"]["beta"]["status"] == AgentStatus.FAILED.value

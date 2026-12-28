@@ -32,6 +32,7 @@ class AgentOutput(BaseModel):
     agent_id: str
     status: AgentStatus
     project_id: str
+    task_id: str | None = None
     findings: list[Finding] = Field(default_factory=list)
     evidence: list[EvidenceItem] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
@@ -83,6 +84,7 @@ class BaseAgent(ABC):
                 update={
                     "agent_id": self.descriptor.agent_id,
                     "project_id": agent_input.project_id,
+                    "task_id": agent_input.task_id,
                     "execution_time": elapsed,
                     "metadata": {
                         **output.metadata,
@@ -98,6 +100,7 @@ class BaseAgent(ABC):
                 agent_id=self.descriptor.agent_id,
                 status=AgentStatus.FAILED,
                 project_id=agent_input.project_id,
+                task_id=agent_input.task_id,
                 errors=[f"{type(exc).__name__}: {exc}"],
                 execution_time=elapsed,
                 summary=f"Agent '{self.descriptor.agent_id}' failed during execution.",

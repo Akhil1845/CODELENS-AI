@@ -352,6 +352,7 @@ class CentralOrchestrator:
                     agent_id=agent_id,
                     status=AgentStatus.FAILED,
                     project_id=state["project_id"],
+                    task_id=state["task_id"],
                     errors=[
                         f"TimeoutError: Agent '{agent_id}' exceeded timeout of {effective_timeout}s."
                     ],
@@ -370,6 +371,7 @@ class CentralOrchestrator:
                     agent_id=agent_id,
                     status=AgentStatus.FAILED,
                     project_id=state["project_id"],
+                    task_id=state["task_id"],
                     errors=[f"{type(exc).__name__}: {exc}"],
                     execution_time=elapsed,
                     summary=f"Agent '{agent_id}' raised an unhandled exception.",
@@ -384,6 +386,7 @@ class CentralOrchestrator:
                 update={
                     "agent_id": agent_id,
                     "project_id": state["project_id"],
+                    "task_id": state["task_id"],
                     "metadata": {
                         **output.metadata,
                         "task_id": output.metadata.get("task_id") or state["task_id"],
