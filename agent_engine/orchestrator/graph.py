@@ -20,6 +20,7 @@ from agent_engine.checkpoints.approval import (
 )
 from agent_engine.evaluation.evaluator import evaluate_agent_output, evaluate_workflow
 from agent_engine.observability import record_event, utc_iso_now
+from agent_engine.orchestrator.intent import classify_intent
 from agent_engine.registry.bootstrap import register_default_agents
 from agent_engine.registry.registry import AgentRegistry, get_agent_registry
 from agent_engine.state.workflow_state import RetryConfig, WorkflowState
@@ -188,11 +189,18 @@ class CentralOrchestrator:
             selected = resolve_workflow_agents(wf_name)
             routing_reason = f"named_workflow:{wf_name.strip().lower()}"
         elif parameters.get("auto_route") is True:
-            selected = self.registry.select_agents_for_task(
-                state.get("instruction", ""),
-                fallback_agents=list(DEFAULT_ANALYSIS_WORKFLOW),
-            )
-            routing_reason = "capability_keyword_routing"
+            intent = classify_intent(state.get("instruction", ""))
+            if intent.workflow_name and all(
+                self.registry.has(aid) for aid in resolve_workflow_agents(intent.workflow_name)
+            ):
+                selected = resolve_workflow_agents(intent.workflow_name)
+                routing_reason = f"intent:{intent.workflow_name}"
+            else:
+                selected = self.registry.select_agents_for_task(
+                    state.get("instruction", ""),
+                    fallback_agents=list(DEFAULT_ANALYSIS_WORKFLOW),
+                )
+                routing_reason = "capability_keyword_routing"
         else:
             selected = list(DEFAULT_ANALYSIS_WORKFLOW)
             routing_reason = "default_analysis_workflow"

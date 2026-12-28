@@ -477,7 +477,7 @@ async def test_auto_routing_executes_only_selected_agents(tmp_path: Path) -> Non
         requested_agents=None,
         parameters={"auto_route": True},
     )
-    assert result["routing_reason"] == "capability_keyword_routing"
+    assert result["routing_reason"] == "intent:architecture_review"
     assert "project_analysis" in result["agent_outputs"]
     assert "devops" not in result["agent_outputs"]
     assert "documentation" not in result["agent_outputs"]
@@ -813,3 +813,39 @@ async def test_run_after_orders_without_pulling_agents_into_plan() -> None:
     )
     assert alone["execution_plan"] == ["second"]
     assert order == ["second:"]
+
+
+def test_classify_intent_maps_requests_to_workflows() -> None:
+    from agent_engine.orchestrator.intent import classify_intent
+
+    cases = {
+        "Find bugs in my project and fix them": "bug_fix",
+        "Implement a function that parses CSV": "code_generation",
+        "Check for leaked secrets": "security_audit",
+        "Here is a traceback, help me": "debugging",
+        "Increase test coverage": "testing",
+        "Review my code quality": "code_review",
+        "Generate a README": "documentation",
+        "Prepare docker deployment": "deployment_readiness",
+        "Scaffold a new project": "project_generation",
+        "Explain the tech stack": "architecture_review",
+        "Where is the login handled?": "rag_assistant",
+    }
+    for text, expected in cases.items():
+        assert classify_intent(text).workflow_name == expected, text
+    assert classify_intent("hello there").workflow_name is None
+    assert "fix" in classify_intent("fix the crash").matched_terms
+
+
+async def test_auto_route_falls_back_to_capabilities_without_intent() -> None:
+    registry = AgentRegistry()
+    registry.register(_StubAgent("security"))
+    orchestrator = CentralOrchestrator(registry=registry)
+    result = await orchestrator.execute(
+        project_id="proj_intent_fallback",
+        project_path=None,
+        instruction="Run an OWASP security audit",
+        parameters={"auto_route": True},
+    )
+    assert result["routing_reason"] == "capability_keyword_routing"
+    assert list(result["agent_outputs"]) == ["security"]
