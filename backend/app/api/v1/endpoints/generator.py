@@ -17,6 +17,7 @@ from code_engine.generator.project_builder import (
     build_and_verify_project,
     build_project_zip_bytes,
 )
+from code_engine.generator.ui_builder import generate_ui_component
 
 router = APIRouter(prefix="/generator", tags=["Generator"])
 
@@ -125,6 +126,41 @@ def download_generated_project_zip(
         io.BytesIO(zip_bytes),
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{built.slug}.zip"'},
+    )
+
+
+class GenerateUiRequest(BaseModel):
+    component_name: str = Field(min_length=2, max_length=80)
+    prompt: str = Field(min_length=5, max_length=2000)
+    design_notes: str = Field(default="", max_length=1000)
+
+
+class GenerateUiResponse(BaseModel):
+    component_name: str
+    filename: str
+    test_filename: str
+    tsx_code: str
+    test_code: str
+
+
+@router.post("/ui", response_model=GenerateUiResponse)
+def generate_ui(
+    payload: GenerateUiRequest,
+    current_user: User = Depends(get_current_user),
+) -> GenerateUiResponse:
+    """Visual UI Builder / Design-to-Code endpoint producing accessible React + Tailwind TSX."""
+    _ = current_user
+    res = generate_ui_component(
+        component_name=payload.component_name,
+        prompt=payload.prompt,
+        design_notes=payload.design_notes,
+    )
+    return GenerateUiResponse(
+        component_name=res.component_name,
+        filename=res.filename,
+        test_filename=res.test_filename,
+        tsx_code=res.tsx_code,
+        test_code=res.test_code,
     )
 
 

@@ -14,6 +14,13 @@ import {
 import { AuditLogItem, QuotaItem } from '@/stitch/types';
 import { StatusIndicator } from '@/stitch/components/StatusIndicator';
 import { ServerUnreachable } from '@/stitch/components/ServerUnreachable';
+import {
+  getStoredLocale,
+  LOCALE_LABELS,
+  setStoredLocale,
+  t,
+  type SupportedLocale,
+} from '@/stitch/i18n';
 
 export function SettingsPage() {
   const {
@@ -31,6 +38,7 @@ export function SettingsPage() {
   const [flags, setFlags] = useState<FeatureFlagItem[]>([]);
   const [flagKey, setFlagKey] = useState('');
   const [flagEnv, setFlagEnv] = useState<'development' | 'staging' | 'production'>('development');
+  const [locale, setLocale] = useState<SupportedLocale>(() => getStoredLocale());
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
@@ -54,11 +62,34 @@ export function SettingsPage() {
 
   return (
     <>
-      <div className="flex flex-col gap-xs">
-        <h1 className="font-title text-title-lg text-on-surface">Settings</h1>
-        <p className="font-body text-body-md text-on-surface-muted">
-          Account session details, API endpoint configuration, and local service health.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-sm">
+        <div className="flex flex-col gap-xs">
+          <h1 className="font-title text-title-lg text-on-surface">{t(locale, 'settings_title')}</h1>
+          <p className="font-body text-body-md text-on-surface-muted">
+            Account session details, API endpoint configuration, and local service health.
+          </p>
+        </div>
+        <div className="flex items-center gap-xs">
+          <label htmlFor="settings-locale" className="font-label text-label-sm text-on-surface-muted">
+            {t(locale, 'language_label')}
+          </label>
+          <select
+            id="settings-locale"
+            value={locale}
+            onChange={(e) => {
+              const next = e.target.value as SupportedLocale;
+              setLocale(next);
+              setStoredLocale(next);
+            }}
+            className="h-8 px-sm rounded bg-surface border border-border font-body text-body-sm text-on-surface"
+          >
+            {(Object.keys(LOCALE_LABELS) as SupportedLocale[]).map((code) => (
+              <option key={code} value={code}>
+                {LOCALE_LABELS[code]}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* Account */}

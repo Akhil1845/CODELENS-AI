@@ -978,3 +978,22 @@ export async function deleteFeatureFlag(flagId: string): Promise<void> {
     method: 'DELETE',
   });
 }
+
+export interface GeneratedUiResponse {
+  component_name: string;
+  filename: string;
+  test_filename: string;
+  tsx_code: string;
+  test_code: string;
+}
+
+export async function generateUiComponent(input: {
+  component_name: string;
+  prompt: string;
+  design_notes?: string;
+}): Promise<GeneratedUiResponse> {
+  return requestJson<GeneratedUiResponse>('/generator/ui', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}

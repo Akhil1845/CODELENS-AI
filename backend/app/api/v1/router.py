@@ -21,11 +21,13 @@ from backend.app.api.v1.endpoints import (
     jobs,
     knowledge,
     organizations,
+    plugins,
     projects,
     quotas,
     releases,
     reports,
     security,
+    sso,
     testing,
     users,
     vault,
@@ -58,3 +60,5 @@ api_v1_router.include_router(quotas.router)
 api_v1_router.include_router(flags.router)
 api_v1_router.include_router(releases.router)
 api_v1_router.include_router(collaboration.router)
+api_v1_router.include_router(plugins.router)
+api_v1_router.include_router(sso.router)

@@ -6,13 +6,18 @@ import {
   downloadGeneratedProjectZip,
   generateArtifact,
   generateProject,
+  generateUiComponent,
   type GeneratedProjectResponse,
+  type GeneratedUiResponse,
 } from '@/stitch/services/api';
 import { ServerUnreachable } from '@/stitch/components/ServerUnreachable';
 
 export function GeneratorPage() {
   const { projects, projectsLoading, projectsError, refreshProjects } = useApp();
-  const [mode, setMode] = useState<'project' | 'template'>('project');
+  const [mode, setMode] = useState<'project' | 'ui' | 'template'>('project');
+  const [uiComponentName, setUiComponentName] = useState('');
+  const [uiPrompt, setUiPrompt] = useState('');
+  const [uiResult, setUiResult] = useState<GeneratedUiResponse | null>(null);
   const [newProjectName, setNewProjectName] = useState('');
   const [newProjectDesc, setNewProjectDesc] = useState('');
   const [stackChoice, setStackChoice] = useState<'auto' | 'python-fastapi' | 'node-express'>('auto');
@@ -124,8 +129,31 @@ export function GeneratorPage() {
     [projectResult, selectedFilePath]
   );
 
+  const handleGenerateUi = async () => {
+    if (!uiComponentName.trim() || !uiPrompt.trim()) return;
+    setGenerating(true);
+    setGenError(null);
+    setUiResult(null);
+    try {
+      const res = await generateUiComponent({
+        component_name: uiComponentName.trim(),
+        prompt: uiPrompt.trim(),
+      });
+      setUiResult(res);
+    } catch (err) {
+      setGenError(err instanceof Error ? err.message : 'UI generation failed.');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
   const handleCopy = async () => {
-    const textToCopy = mode === 'project' ? activeGeneratedFile?.content : generatedCode;
+    const textToCopy =
+      mode === 'project'
+        ? activeGeneratedFile?.content
+        : mode === 'ui'
+          ? uiResult?.tsx_code
+          : generatedCode;
     if (!textToCopy) return;
     try {
       await navigator.clipboard.writeText(textToCopy);
@@ -161,6 +189,18 @@ export function GeneratorPage() {
           <button
             type="button"
             onClick={() => {
+              setMode('ui');
+              setGenError(null);
+            }}
+            className={`px-sm py-xs rounded font-label text-label-sm transition-colors ${
+              mode === 'ui' ? 'bg-accent text-on-accent' : 'text-on-surface-muted hover:text-on-surface'
+            }`}
+          >
+            Visual UI Builder
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               setMode('template');
               setGenError(null);
             }}
@@ -173,7 +213,78 @@ export function GeneratorPage() {
         </div>
       </div>
 
-      {mode === 'project' ? (
+      {mode === 'ui' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-md">
+          <div className="border border-border rounded bg-surface p-md flex flex-col gap-md">
+            <div className="flex flex-col gap-xs">
+              <label htmlFor="gen-ui-name" className="font-label text-label-sm text-on-surface">
+                Component name
+              </label>
+              <input
+                id="gen-ui-name"
+                type="text"
+                value={uiComponentName}
+                onChange={(e) => setUiComponentName(e.target.value)}
+                placeholder="MetricsDashboard"
+                className="h-8 px-sm rounded bg-surface border border-border font-body text-body-sm text-on-surface"
+              />
+            </div>
+            <div className="flex flex-col gap-xs">
+              <label htmlFor="gen-ui-prompt" className="font-label text-label-sm text-on-surface">
+                UI description (Design-to-Code)
+              </label>
+              <textarea
+                id="gen-ui-prompt"
+                rows={4}
+                value={uiPrompt}
+                onChange={(e) => setUiPrompt(e.target.value)}
+                placeholder="Responsive dashboard with search filter form and metric cards."
+                className="p-sm rounded bg-surface border border-border font-body text-body-sm text-on-surface"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={generating || uiComponentName.trim().length < 2 || uiPrompt.trim().length < 5}
+              onClick={() => {
+                void handleGenerateUi();
+              }}
+              className="h-8 px-md rounded bg-accent text-on-accent font-label text-label-md hover:bg-accent-hover disabled:opacity-50"
+            >
+              {generating ? 'Generating UI...' : 'Generate React Component'}
+            </button>
+          </div>
+          <div className="lg:col-span-2 border border-border rounded bg-surface overflow-hidden flex flex-col">
+            <div className="h-10 px-md border-b border-border bg-canvas flex items-center justify-between gap-sm">
+              <span className="font-mono text-mono-sm text-on-surface-muted">
+                {uiResult ? `${uiResult.filename} + ${uiResult.test_filename}` : 'Generated React + Tailwind TSX'}
+              </span>
+              <button
+                type="button"
+                disabled={!uiResult}
+                onClick={() => {
+                  void handleCopy();
+                }}
+                className="h-7 px-sm rounded bg-surface border border-border-strong font-label text-label-sm text-on-surface disabled:opacity-50"
+              >
+                {copied ? 'Copied' : 'Copy TSX'}
+              </button>
+            </div>
+            {genError ? (
+              <div className="p-md font-body text-body-sm text-status-error-text" role="alert">
+                {genError}
+              </div>
+            ) : uiResult ? (
+              <pre className="p-md bg-code font-mono text-mono-sm text-on-surface overflow-x-auto flex-1 leading-relaxed">
+                <code>{uiResult.tsx_code}</code>
+              </pre>
+            ) : (
+              <div className="p-lg bg-code font-body text-body-sm text-on-surface-muted flex-1 flex items-center justify-center text-center">
+                Describe a UI component to generate accessible React + Tailwind TSX code and Vitest specs.
+              </div>
+            )}
+          </div>
+        </div>
+      ) : mode === 'project' ? (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-md">
           <div className="border border-border rounded bg-surface p-md flex flex-col gap-md">
             <div className="flex flex-col gap-xs">
