@@ -43,3 +43,12 @@ def generate_sbom(
     project = get_accessible_project(db, payload.project_id, current_user)
     workspace = resolve_project_workspace(project)
     return get_security_qa_service().generate_sbom(project.id, workspace)
+
+
+@router.get("/scanners", response_model=dict)
+def get_scanner_availability(
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Return availability and install guidance for external security scanners."""
+    _ = current_user
+    return get_security_qa_service().get_scanner_status()

@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import io
 from typing import Literal
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.app.database.session import get_db
 from backend.app.dependencies.auth import get_accessible_project, get_current_user
 from backend.app.models.entities import User
-from code_engine.generator.project_builder import build_and_verify_project
+from code_engine.generator.project_builder import (
+    build_and_verify_project,
+    build_project_zip_bytes,
+)
 
 router = APIRouter(prefix="/generator", tags=["Generator"])
 
@@ -92,6 +97,34 @@ def generate_full_project(
         verification_stdout=built.verification_stdout,
         verification_stderr=built.verification_stderr,
         verification_error=built.verification_error,
+    )
+
+
+@router.post("/project/download")
+def download_generated_project_zip(
+    payload: GenerateProjectRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> StreamingResponse:
+    """Download a generated multi-file project as a traversal-safe ZIP archive."""
+    project_id = "generator_preview"
+    if payload.project_id:
+        project = get_accessible_project(db, payload.project_id, current_user)
+        project_id = project.id
+
+    built = build_and_verify_project(
+        project_name=payload.project_name,
+        description=payload.description,
+        stack=payload.stack,
+        include_database=payload.include_database,
+        verify_in_sandbox=False,
+        project_id=project_id,
+    )
+    zip_bytes = build_project_zip_bytes(built)
+    return StreamingResponse(
+        io.BytesIO(zip_bytes),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{built.slug}.zip"'},
     )
 
 

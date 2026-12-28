@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -81,6 +83,48 @@ class SecurityQAService:
     def generate_sbom(self, project_id: str, project_path: Path | str) -> dict[str, object]:
         pid = validate_project_id(project_id)
         return generate_project_sbom(pid, Path(project_path).resolve())
+
+    def get_scanner_status(self) -> dict[str, object]:
+        """Detect availability of external SAST/CVE scanners and provide install guidance."""
+        bandit_bin = shutil.which("bandit")
+        if not bandit_bin:
+            venv_bandit = Path(sys.executable).parent / ("bandit.exe" if sys.platform == "win32" else "bandit")
+            if venv_bandit.exists():
+                bandit_bin = str(venv_bandit)
+        semgrep_bin = shutil.which("semgrep")
+        trivy_bin = shutil.which("trivy")
+
+        external = {
+            "bandit": {
+                "installed": bool(bandit_bin),
+                "binary_path": bandit_bin,
+                "purpose": "Python SAST security scanner",
+                "install_hint": "Install via: pip install bandit",
+            },
+            "semgrep": {
+                "installed": bool(semgrep_bin),
+                "binary_path": semgrep_bin,
+                "purpose": "Polyglot SAST rule engine",
+                "install_hint": "Install via: pip install semgrep (or run inside Linux/Docker)",
+            },
+            "trivy": {
+                "installed": bool(trivy_bin),
+                "binary_path": trivy_bin,
+                "purpose": "Container & dependency CVE scanner",
+                "install_hint": "Install via: winget install AquaSecurity.Trivy / apt-get install trivy",
+            },
+        }
+        return {
+            "builtin_scanners": [
+                "secret_scanner",
+                "owasp_pattern_scanner",
+                "license_checker",
+                "cyclonedx_sbom",
+                "stride_threat_model",
+            ],
+            "external_scanners": external,
+            "all_external_available": all(item["installed"] for item in external.values()),
+        }
 
 
 @lru_cache(maxsize=1)

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import re
 import tempfile
+import zipfile
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from code_engine.sandbox.docker_runner import DockerSandboxRunner
@@ -432,3 +434,24 @@ def build_and_verify_project(
         result.verification_error = exec_res.error_message
         result.verified = exec_res.executed and exec_res.exit_code == 0
         return result
+
+
+_EXCLUDED_ARCHIVE_NAMES = {".env", ".DS_Store", "Thumbs.db"}
+_EXCLUDED_ARCHIVE_DIRS = {"__pycache__", ".git", ".venv", "node_modules", ".pytest_cache"}
+
+
+def build_project_zip_bytes(built: GeneratedProjectResult) -> bytes:
+    """Package generated project files into a traversal-safe ZIP archive excluding secrets/temps."""
+    buf = io.BytesIO()
+    slug = _slugify(built.slug)
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for item in built.files:
+            posix = PurePosixPath(item.path.replace("\\", "/"))
+            if posix.is_absolute() or ".." in posix.parts:
+                raise ValueError(f"Unsafe archive path rejected: {item.path}")
+            if posix.name in _EXCLUDED_ARCHIVE_NAMES or posix.suffix == ".pyc":
+                continue
+            if any(part in _EXCLUDED_ARCHIVE_DIRS for part in posix.parts):
+                continue
+            zf.writestr(f"{slug}/{posix.as_posix()}", item.content)
+    return buf.getvalue()

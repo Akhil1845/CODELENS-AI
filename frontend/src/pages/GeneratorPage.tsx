@@ -3,6 +3,7 @@ import { useApp } from '@/stitch/context/AppContext';
 import { STATIC_GENERATOR_TEMPLATES } from '@/stitch/constants/product';
 import {
   ApiError,
+  downloadGeneratedProjectZip,
   generateArtifact,
   generateProject,
   type GeneratedProjectResponse,
@@ -94,6 +95,27 @@ export function GeneratorPage() {
       }
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const handleDownloadZip = async () => {
+    if (!projectResult) return;
+    try {
+      const blob = await downloadGeneratedProjectZip({
+        project_name: projectResult.project_name,
+        description: newProjectDesc.trim() || projectResult.project_name,
+        stack: stackChoice,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${projectResult.slug}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setGenError(err instanceof Error ? err.message : 'Failed to download ZIP archive.');
     }
   };
 
@@ -245,16 +267,28 @@ export function GeneratorPage() {
                   <span className="font-mono text-mono-sm text-on-surface-muted">Generated Project Files</span>
                 )}
               </div>
-              <button
-                type="button"
-                disabled={!activeGeneratedFile}
-                onClick={() => {
-                  void handleCopy();
-                }}
-                className="h-7 px-sm rounded bg-surface border border-border-strong font-label text-label-sm text-on-surface disabled:opacity-50 shrink-0"
-              >
-                {copied ? 'Copied' : 'Copy'}
-              </button>
+              <div className="flex items-center gap-xs shrink-0">
+                <button
+                  type="button"
+                  disabled={!projectResult}
+                  onClick={() => {
+                    void handleDownloadZip();
+                  }}
+                  className="h-7 px-sm rounded bg-accent text-on-accent font-label text-label-sm disabled:opacity-50"
+                >
+                  Download ZIP
+                </button>
+                <button
+                  type="button"
+                  disabled={!activeGeneratedFile}
+                  onClick={() => {
+                    void handleCopy();
+                  }}
+                  className="h-7 px-sm rounded bg-surface border border-border-strong font-label text-label-sm text-on-surface disabled:opacity-50"
+                >
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
             </div>
             {genError ? (
               <div className="p-md font-body text-body-sm text-status-error-text" role="alert">

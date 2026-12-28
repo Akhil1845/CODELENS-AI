@@ -917,3 +917,22 @@ export async function generateProject(input: {
     body: JSON.stringify(input),
   });
 }
+
+export async function downloadGeneratedProjectZip(input: {
+  project_name: string;
+  description: string;
+  stack?: 'auto' | 'python-fastapi' | 'node-express';
+}): Promise<Blob> {
+  const token = getAuthToken();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${API_BASE_URL}/generator/project/download`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...input, verify_in_sandbox: false }),
+  });
+  if (!res.ok) {
+    throw new ApiError(`Download failed (${res.status})`, 'http', res.status);
+  }
+  return res.blob();
+}

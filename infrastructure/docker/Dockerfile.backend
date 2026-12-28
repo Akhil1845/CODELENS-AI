@@ -9,14 +9,20 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     curl \
+    docker.io \
     && rm -rf /var/lib/apt/lists/*
 
 COPY backend/requirements.txt /app/backend/requirements.txt
-RUN pip install --no-cache-dir -r /app/backend/requirements.txt
+RUN pip install --no-cache-dir -r /app/backend/requirements.txt \
+    && pip install --no-cache-dir bandit semgrep
 
 COPY . /app
 
-RUN mkdir -p /app/storage/uploads /app/storage/projects /app/storage/reports /app/storage/temporary /app/storage/chroma
+RUN useradd --create-home --shell /bin/bash codelens \
+    && mkdir -p /app/storage/uploads /app/storage/projects /app/storage/reports /app/storage/temporary /app/storage/chroma \
+    && chown -R codelens:codelens /app/storage
+
+USER codelens
 
 EXPOSE 8000
 

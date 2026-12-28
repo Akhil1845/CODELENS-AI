@@ -80,3 +80,43 @@ def test_multi_file_project_generator_produces_complete_project() -> None:
     )
     node_paths = {f.path for f in node_proj.files}
     assert {"src/index.js", "src/store.js", "tests/app.test.js", "package.json", ".env.example", "Dockerfile", "README.md"}.issubset(node_paths)
+
+
+def test_generated_project_zip_excludes_secrets_and_blocks_traversal() -> None:
+    import io
+    import zipfile
+
+    from code_engine.generator.project_builder import (
+        GeneratedFile,
+        build_project_zip_bytes,
+    )
+
+    built = build_and_verify_project(
+        project_name="Zip Verify App",
+        description="FastAPI service",
+        stack="python-fastapi",
+        verify_in_sandbox=False,
+    )
+    built.files.append(GeneratedFile(path=".env", language="dotenv", content="SECRET=should_not_ship"))
+    archive_bytes = build_project_zip_bytes(built)
+    with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as zf:
+        names = set(zf.namelist())
+    assert "zip-verify-app/.env.example" in names
+    assert "zip-verify-app/.env" not in names
+    assert "zip-verify-app/app/main.py" in names
+
+    built.files.append(GeneratedFile(path="../outside.txt", language="text", content="bad"))
+    with pytest.raises(ValueError):
+        build_project_zip_bytes(built)
+
+
+def test_security_scanner_status_reports_install_hints() -> None:
+    from security_qa.service import get_security_qa_service
+
+    status = get_security_qa_service().get_scanner_status()
+    assert "bandit" in status["external_scanners"]
+    assert "semgrep" in status["external_scanners"]
+    assert "trivy" in status["external_scanners"]
+    for info in status["external_scanners"].values():
+        assert isinstance(info["installed"], bool)
+        assert info["install_hint"]
