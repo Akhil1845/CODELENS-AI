@@ -524,3 +524,32 @@ async def test_code_generation_blocks_without_llm_and_fails_without_blocks(
 def test_bug_fix_workflow_orders_code_generation_after_review() -> None:
     plan = resolve_workflow_agents("bug_fix")
     assert plan.index("code_generation") > plan.index("code_review") > plan.index("debugging")
+
+
+async def test_debugging_maps_traceback_frames_to_project_source(tmp_path: Path) -> None:
+    from code_engine.service import CodeEngineService
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "calc.py").write_text(
+        "def div(a, b):\n    return a / b\n\n\nprint(div(1, 0))\n", encoding="utf-8"
+    )
+    traceback_text = (
+        "Traceback (most recent call last):\n"
+        f'  File "{tmp_path / "pkg" / "calc.py"}", line 5, in <module>\n'
+        "    print(div(1, 0))\n"
+        '  File "pkg/calc.py", line 2, in div\n'
+        "    return a / b\n"
+        '  File "/usr/lib/python3.12/outside.py", line 9, in other\n'
+        "    pass\n"
+        "ZeroDivisionError: division by zero\n"
+    )
+    toolbox = SharedAgentToolbox(code_engine=CodeEngineService())
+    out = await DebuggingAgent(toolbox=toolbox).execute(
+        _make_input(project_path=str(tmp_path), parameters={"traceback_text": traceback_text})
+    )
+    assert out.status == AgentStatus.COMPLETED
+    frames = out.artifacts["project_frames"]
+    assert [f["project_file"] for f in frames] == ["pkg/calc.py", "pkg/calc.py"]
+    assert out.artifacts["innermost_project_frame"]["line"] == 2
+    assert "return a / b" in frames[-1]["context"]
+    assert "pkg/calc.py:2" in out.summary
