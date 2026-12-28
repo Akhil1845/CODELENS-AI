@@ -1,6 +1,12 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useApp } from '@/stitch/context/AppContext';
-import { API_BASE_URL } from '@/stitch/services/api';
+import {
+  API_BASE_URL,
+  downloadAuditExport,
+  fetchAuditLogs,
+  fetchMyQuotas,
+} from '@/stitch/services/api';
+import { AuditLogItem, QuotaItem } from '@/stitch/types';
 import { StatusIndicator } from '@/stitch/components/StatusIndicator';
 import { ServerUnreachable } from '@/stitch/components/ServerUnreachable';
 
@@ -14,6 +20,20 @@ export function SettingsPage() {
     healthError,
     refreshHealth,
   } = useApp();
+
+  const [quotas, setQuotas] = useState<QuotaItem[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    if (!user) {
+      setQuotas([]);
+      setAuditLogs([]);
+      return;
+    }
+    void fetchMyQuotas().then(setQuotas).catch(() => setQuotas([]));
+    void fetchAuditLogs().then(setAuditLogs).catch(() => setAuditLogs([]));
+  }, [user]);
 
   useEffect(() => {
     if (window.location.hash === '#settings-health') {
@@ -146,6 +166,115 @@ export function SettingsPage() {
           </table>
         </div>
       </section>
+
+      {user && (
+        <>
+          {/* Usage Quotas */}
+          <section className="flex flex-col gap-sm">
+            <h2 className="font-title text-title-md text-on-surface">Usage quotas</h2>
+            {quotas.length === 0 ? (
+              <p className="font-body text-body-sm text-on-surface-muted">
+                No custom quotas configured yet.
+              </p>
+            ) : (
+              <div className="border border-border rounded bg-surface overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="h-9 border-b border-border bg-canvas font-label text-label-sm text-on-surface-muted">
+                      <th className="px-md font-medium">Metric</th>
+                      <th className="px-md font-medium">Scope</th>
+                      <th className="px-md font-medium text-right">Used</th>
+                      <th className="px-md font-medium text-right">Limit</th>
+                      <th className="px-md font-medium text-right">Remaining</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border font-body text-body-sm">
+                    {quotas.map((q) => (
+                      <tr key={q.id} className="h-9">
+                        <td className="px-md font-mono text-mono-sm text-on-surface">{q.metric}</td>
+                        <td className="px-md text-on-surface-muted">{q.scope}</td>
+                        <td className="px-md font-mono text-right">{q.usedValue}</td>
+                        <td className="px-md font-mono text-right">{q.limitValue}</td>
+                        <td className="px-md font-mono text-right text-accent-text">
+                          {q.remainingValue}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          {/* Audit Trail & Export */}
+          <section className="flex flex-col gap-sm">
+            <div className="flex flex-wrap items-center justify-between gap-sm">
+              <h2 className="font-title text-title-md text-on-surface">Audit trail</h2>
+              <div className="flex items-center gap-xs">
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => {
+                    setExporting(true);
+                    void downloadAuditExport('json').finally(() => setExporting(false));
+                  }}
+                  className="h-7 px-sm rounded bg-surface border border-border-strong font-label text-label-sm text-on-surface hover:bg-surface-elevated disabled:opacity-50"
+                >
+                  Export JSON
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => {
+                    setExporting(true);
+                    void downloadAuditExport('csv').finally(() => setExporting(false));
+                  }}
+                  className="h-7 px-sm rounded bg-surface border border-border-strong font-label text-label-sm text-on-surface hover:bg-surface-elevated disabled:opacity-50"
+                >
+                  Export CSV
+                </button>
+              </div>
+            </div>
+            <div className="border border-border rounded bg-surface overflow-x-auto max-h-64">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="h-9 border-b border-border bg-canvas font-label text-label-sm text-on-surface-muted">
+                    <th className="px-md font-medium">Action</th>
+                    <th className="px-md font-medium">Resource</th>
+                    <th className="px-md font-medium">Actor</th>
+                    <th className="px-md font-medium text-right">Time</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border font-body text-body-sm">
+                  {auditLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-md py-md text-center text-on-surface-muted">
+                        No audit events recorded yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    auditLogs.slice(0, 50).map((log) => (
+                      <tr key={log.id} className="h-9">
+                        <td className="px-md font-mono text-mono-sm text-on-surface">{log.action}</td>
+                        <td className="px-md text-on-surface-muted">
+                          {log.resourceType}
+                          {log.resourceId ? `:${log.resourceId}` : ''}
+                        </td>
+                        <td className="px-md font-mono text-mono-sm text-on-surface-muted">
+                          {log.actorId ?? '—'}
+                        </td>
+                        <td className="px-md text-on-surface-muted text-right whitespace-nowrap">
+                          {log.createdAt ? new Date(log.createdAt).toLocaleString() : '—'}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      )}
     </>
   );
 }

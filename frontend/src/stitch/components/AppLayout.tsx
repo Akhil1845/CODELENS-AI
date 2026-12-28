@@ -11,6 +11,8 @@ const navItems = [
   { label: 'Generator', to: '/generator' },
   { label: 'Agents', to: '/agents' },
   { label: 'Organizations', to: '/organizations' },
+  { label: 'Vault', to: '/vault' },
+  { label: 'Approvals', to: '/approvals' },
   { label: 'Profile', to: '/profile' },
   { label: 'Settings', to: '/settings' },
 ];
@@ -21,6 +23,8 @@ const routeLabelMap: Record<string, string> = {
   '/generator': 'Generator',
   '/agents': 'Agents',
   '/organizations': 'Organizations',
+  '/vault': 'Credential Vault',
+  '/approvals': 'Approval Gates',
   '/profile': 'Profile',
   '/settings': 'Settings',
 };

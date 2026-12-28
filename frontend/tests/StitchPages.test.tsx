@@ -7,6 +7,8 @@ import { ResetPasswordPage } from "@/pages/ResetPasswordPage";
 import { ProfilePage } from "@/pages/ProfilePage";
 import { ProjectsPage } from "@/pages/ProjectsPage";
 import { OrganizationsPage } from "@/pages/OrganizationsPage";
+import { VaultPage } from "@/pages/VaultPage";
+import { ApprovalsPage } from "@/pages/ApprovalsPage";
 import { SecurityPanel } from "@/modules/security/SecurityPanel";
 import { DebuggingPanel } from "@/modules/debugging/DebuggingPanel";
 import { AppProvider } from "@/stitch/context/AppContext";
@@ -101,5 +103,18 @@ describe("Stitch Auth & Profile Pages", () => {
     expect(screen.getByRole("button", { name: "Generate SBOM" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Step-by-Step Trace" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Propose Patch Diff" })).toBeInTheDocument();
+  });
+
+  it("renders VaultPage and ApprovalsPage signed-out states", () => {
+    render(
+      <MemoryRouter>
+        <AppProvider>
+          <VaultPage />
+          <ApprovalsPage />
+        </AppProvider>
+      </MemoryRouter>
+    );
+    expect(screen.getByText("Credential Vault")).toBeInTheDocument();
+    expect(screen.getByText("Approval Gates")).toBeInTheDocument();
   });
 });

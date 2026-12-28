@@ -1,14 +1,18 @@
 import { STATIC_SERVICES } from '../constants/product';
 import {
   AgentRuntimeItem,
+  ApprovalItem,
   AsyncHealthState,
+  AuditLogItem,
   BackgroundJobItem,
   HealthStatus,
   OrganizationItem,
   OrganizationMemberItem,
   ProjectItem,
+  QuotaItem,
   ServiceHealthItem,
   UserProfile,
+  VaultCredentialItem,
 } from '../types';
 
 /**
@@ -659,6 +663,177 @@ export async function fetchBackgroundJob(jobId: string): Promise<BackgroundJobIt
     `/jobs/${encodeURIComponent(jobId)}`
   );
   return mapBackgroundJob(data);
+}
+
+function mapVaultCredential(item: Record<string, unknown>): VaultCredentialItem {
+  return {
+    id: String(item.id ?? ''),
+    name: typeof item.name === 'string' ? item.name : '',
+    credentialType: typeof item.credential_type === 'string' ? item.credential_type : '',
+    provider: typeof item.provider === 'string' ? item.provider : undefined,
+    scope: typeof item.scope === 'string' ? item.scope : 'user',
+    maskedValue: typeof item.masked_value === 'string' ? item.masked_value : '****',
+    keyVersion: typeof item.key_version === 'number' ? item.key_version : 1,
+    status: typeof item.status === 'string' ? item.status : 'active',
+    lastRotatedAt: typeof item.last_rotated_at === 'string' ? item.last_rotated_at : undefined,
+    createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+  };
+}
+
+export async function fetchVaultCredentials(): Promise<VaultCredentialItem[]> {
+  const data = await requestJson<unknown>('/vault');
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((i): i is Record<string, unknown> => Boolean(i && typeof i === 'object'))
+    .map(mapVaultCredential);
+}
+
+export async function createVaultCredential(payload: {
+  name: string;
+  credential_type: string;
+  secret_value: string;
+  provider?: string;
+  scope?: 'user' | 'project' | 'organization';
+  project_id?: string;
+}): Promise<VaultCredentialItem> {
+  const data = await requestJson<Record<string, unknown>>('/vault', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return mapVaultCredential(data);
+}
+
+export async function rotateVaultCredential(
+  credentialId: string,
+  secretValue: string
+): Promise<VaultCredentialItem> {
+  const data = await requestJson<Record<string, unknown>>(
+    `/vault/${encodeURIComponent(credentialId)}/rotate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ secret_value: secretValue }),
+    }
+  );
+  return mapVaultCredential(data);
+}
+
+export async function revokeVaultCredential(
+  credentialId: string,
+  reason?: string
+): Promise<VaultCredentialItem> {
+  const data = await requestJson<Record<string, unknown>>(
+    `/vault/${encodeURIComponent(credentialId)}/revoke`,
+    {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }
+  );
+  return mapVaultCredential(data);
+}
+
+export async function deleteVaultCredential(credentialId: string): Promise<void> {
+  const token = getAuthToken();
+  const headers = new Headers();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const resp = await fetch(`${API_BASE_URL}/vault/${encodeURIComponent(credentialId)}`, {
+    method: 'DELETE',
+    credentials: 'include',
+    headers,
+  });
+  if (!resp.ok) {
+    throw new ApiError(`Delete failed (${resp.status})`, 'http', resp.status);
+  }
+}
+
+function mapApproval(item: Record<string, unknown>): ApprovalItem {
+  return {
+    id: String(item.id ?? ''),
+    projectId: typeof item.project_id === 'string' ? item.project_id : '',
+    actionType: typeof item.action_type === 'string' ? item.action_type : '',
+    status: typeof item.status === 'string' ? item.status : 'pending',
+    requestedBy: typeof item.requested_by === 'string' ? item.requested_by : '',
+    approvedBy: typeof item.approved_by === 'string' ? item.approved_by : undefined,
+    resourceId: typeof item.resource_id === 'string' ? item.resource_id : undefined,
+    decisionReason: typeof item.decision_reason === 'string' ? item.decision_reason : undefined,
+    createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+  };
+}
+
+export async function fetchApprovals(statusFilter?: string): Promise<ApprovalItem[]> {
+  const query = statusFilter && statusFilter !== 'all' ? `?status=${encodeURIComponent(statusFilter)}` : '';
+  const data = await requestJson<unknown>(`/approvals${query}`);
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((i): i is Record<string, unknown> => Boolean(i && typeof i === 'object'))
+    .map(mapApproval);
+}
+
+export async function decideApproval(
+  approvalId: string,
+  decision: 'approve' | 'reject',
+  reason?: string
+): Promise<ApprovalItem> {
+  const data = await requestJson<Record<string, unknown>>(
+    `/approvals/${encodeURIComponent(approvalId)}/${decision}`,
+    {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }
+  );
+  return mapApproval(data);
+}
+
+export async function fetchAuditLogs(): Promise<AuditLogItem[]> {
+  const data = await requestJson<unknown>('/audit');
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((i): i is Record<string, unknown> => Boolean(i && typeof i === 'object'))
+    .map((item) => ({
+      id: String(item.id ?? ''),
+      projectId: typeof item.project_id === 'string' ? item.project_id : undefined,
+      actorId: typeof item.actor_id === 'string' ? item.actor_id : undefined,
+      action: typeof item.action === 'string' ? item.action : '',
+      resourceType: typeof item.resource_type === 'string' ? item.resource_type : '',
+      resourceId: typeof item.resource_id === 'string' ? item.resource_id : undefined,
+      createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+    }));
+}
+
+export async function downloadAuditExport(format: 'json' | 'csv'): Promise<void> {
+  const token = getAuthToken();
+  const headers = new Headers();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const resp = await fetch(`${API_BASE_URL}/audit/export?format=${format}`, {
+    credentials: 'include',
+    headers,
+  });
+  if (!resp.ok) {
+    throw new ApiError(`Audit export failed (${resp.status})`, 'http', resp.status);
+  }
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `codelens-audit.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+export async function fetchMyQuotas(): Promise<QuotaItem[]> {
+  const data = await requestJson<unknown>('/quotas/me');
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((i): i is Record<string, unknown> => Boolean(i && typeof i === 'object'))
+    .map((item) => ({
+      id: String(item.id ?? ''),
+      scope: typeof item.scope === 'string' ? item.scope : 'user',
+      metric: typeof item.metric === 'string' ? item.metric : '',
+      limitValue: typeof item.limit_value === 'number' ? item.limit_value : 0,
+      usedValue: typeof item.used_value === 'number' ? item.used_value : 0,
+      remainingValue: typeof item.remaining_value === 'number' ? item.remaining_value : 0,
+    }));
 }
 
 export async function fetchAgents(): Promise<AgentRuntimeItem[]> {
