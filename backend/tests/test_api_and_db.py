@@ -119,3 +119,59 @@ def test_invalid_project_id_validation(tmp_path: Path) -> None:
     with _build_test_client(tmp_path) as client:
         resp = client.get("/api/v1/projects/!invalid!")
         assert resp.status_code == 422
+
+
+def test_agent_run_routes_workflow_and_approval_resume(tmp_path: Path) -> None:
+    with _build_test_client(tmp_path) as client:
+        project_id = client.post(
+            "/api/v1/projects",
+            json={"name": "Agent Demo", "source_type": "zip_archive"},
+        ).json()["id"]
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("app/main.py", "def hello():\n    return 'world'\n")
+        client.post(
+            f"/api/v1/projects/{project_id}/upload",
+            files={"file": ("demo.zip", buf.getvalue(), "application/zip")},
+        )
+
+        run = client.post(
+            "/api/v1/agents/run",
+            json={
+                "project_id": project_id,
+                "instruction": "Analyze the project",
+                "workflow_name": "project_analysis",
+                "max_retries": 0,
+                "timeout_seconds": 60,
+            },
+        )
+        assert run.status_code == 200
+        body = run.json()
+        assert body["routing_reason"] == "named_workflow:project_analysis"
+        assert body["execution_plan"] == ["project_analysis"]
+        assert body["agent_outputs"]["project_analysis"]["task_id"] == body["task_id"]
+        assert body["progress"]["finished_agents"] == 1
+
+        paused = client.post(
+            "/api/v1/agents/run",
+            json={
+                "project_id": project_id,
+                "instruction": "Analyze before release",
+                "workflow_name": "project_analysis",
+                "parameters": {"environment": "production"},
+            },
+        ).json()
+        assert paused["awaiting_approval"] is True
+        assert paused["status"] == "blocked"
+        assert paused["agent_outputs"] == {}
+
+        approved = client.post(
+            f"/api/v1/agents/approvals/{paused['thread_id']}",
+            json={"approved": True, "actor": "reviewer"},
+        )
+        assert approved.status_code == 200
+        assert approved.json()["awaiting_approval"] is False
+        assert "project_analysis" in approved.json()["agent_outputs"]
+
+        missing = client.post("/api/v1/agents/approvals/unknown", json={"approved": True})
+        assert missing.status_code == 404
