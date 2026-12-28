@@ -115,6 +115,7 @@ result = await orchestrator.execute(
 
 ### Backend API
 - `POST /api/v1/agents/run` — accepts `agents`, `workflow_name`, `auto_route`, `provider`, `model`, `max_retries`, `timeout_seconds`, `parameters`. Paused runs return `awaiting_approval=true` and a `thread_id`.
+- `POST /api/v1/agents/run/stream` — same body; returns server-sent events: one `progress` event per recorded execution event, then a final `result` (or `error`). The frontend **AI Agents** tab in each project workspace uses it to show live per-agent status, approval buttons and unapplied proposals.
 - `POST /api/v1/agents/approvals/{thread_id}` — body `{"approved": true|false, "actor": "...", "reason": "..."}` resumes the paused workflow; unknown threads return 404.
 - `GET /api/v1/agents/registry`, `GET /api/v1/agents/models` — registered agents and provider availability.
 
@@ -145,8 +146,13 @@ Sensitive actions (`action_type` in `SENSITIVE_ACTION_TYPES`, `environment="prod
 - Use `agent_engine.checkpoints.factory.create_resumable_orchestrator()` for opt-in in-memory `interrupt()` / `resume_approval()` flows.
 - See [INTEGRATION_REQUESTS.md](INTEGRATION_REQUESTS.md) for pending `shared/` and `backend/` coordination items.
 
+### Parallel Execution
+Independent specialists are dispatched with LangGraph `Send()` to a `run_specialist` node, so each runs as its own graph branch in the same superstep. Their outputs land in the `branch_results` reducer and `join_specialists` merges them (in plan order) before dependent specialists run.
+
 ## Testing
 
 ```bash
 pytest agent_engine/tests
+# Optional live check against a running Ollama model (skipped by default):
+OLLAMA_LIVE_MODEL=qwen2.5:0.5b pytest agent_engine/tests/test_live_ollama.py
 ```
