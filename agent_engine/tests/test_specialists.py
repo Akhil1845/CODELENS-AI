@@ -409,3 +409,34 @@ async def test_full_default_workflow_executes_all_twelve_agents(tmp_path: Path) 
     assert set(result["agent_outputs"].keys()) == expected
     assert result["evaluation_summary"]["agents_executed"] == len(expected)
     assert result["evaluation_summary"]["contract_invalid_count"] == 0
+
+
+async def test_blocking_domain_call_does_not_defeat_orchestrator_timeout(tmp_path: Path) -> None:
+    import time
+
+    from agent_engine.orchestrator.graph import CentralOrchestrator as _Orchestrator
+
+    intelligence = MagicMock()
+
+    def _slow_analyze(project_id: str, path: Path) -> IntelligenceReport:
+        time.sleep(1.5)
+        return IntelligenceReport(project_id=project_id, project_path=str(path))
+
+    intelligence.analyze_project.side_effect = _slow_analyze
+    registry = AgentRegistry()
+    registry.register(ProjectAnalysisAgent(toolbox=SharedAgentToolbox(intelligence=intelligence)))
+    orchestrator = _Orchestrator(registry=registry, default_timeout_seconds=0.2)
+
+    start = time.perf_counter()
+    result = await orchestrator.execute(
+        project_id="proj_blocking",
+        project_path=str(tmp_path),
+        instruction="Analyze project",
+        requested_agents=["project_analysis"],
+    )
+    elapsed = time.perf_counter() - start
+
+    output = result["agent_outputs"]["project_analysis"]
+    assert output["status"] == AgentStatus.FAILED.value
+    assert output["metadata"]["timed_out"] is True
+    assert elapsed < 1.2

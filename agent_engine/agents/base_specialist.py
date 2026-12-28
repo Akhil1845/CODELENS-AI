@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +11,15 @@ from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolb
 from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
 from shared.enums import AgentStatus
 from shared.schemas import EvidenceItem, Finding, IntelligenceReport
+
+
+async def run_blocking[T](func: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+    """Run a synchronous domain-module call in a worker thread.
+
+    Keeps the event loop free so orchestrator timeouts and parallel agents are honored
+    even when the underlying module performs blocking filesystem or subprocess work.
+    """
+    return await asyncio.to_thread(func, *args, **kwargs)
 
 
 class IntelligenceSubsetAgent(BaseAgent):
