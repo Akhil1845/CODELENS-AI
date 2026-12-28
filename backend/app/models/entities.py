@@ -340,7 +340,10 @@ class Approval(Base):
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
     requested_by: Mapped[str] = mapped_column(String(120), nullable=False)
     approved_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    resource_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    decision_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -406,6 +409,69 @@ class PatchProposalRecord(Base):
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     risk_summary: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="pending_approval", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utc_now, onupdate=_utc_now
+    )
+
+
+class VaultCredential(Base):
+    """Encrypted-at-rest credential stored in the centralized secret vault."""
+
+    __tablename__ = "vault_credentials"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    credential_type: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    provider: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    scope: Mapped[str] = mapped_column(String(32), default="user", nullable=False)
+    owner_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    organization_id: Mapped[str | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=True
+    )
+    project_id: Mapped[str | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=True
+    )
+    encrypted_value: Mapped[str] = mapped_column(Text, nullable=False)
+    masked_value: Mapped[str] = mapped_column(String(64), nullable=False)
+    secret_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    key_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", index=True, nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utc_now, onupdate=_utc_now
+    )
+
+
+class UsageQuota(Base):
+    """Per-user or per-project usage quota policy and consumption counter."""
+
+    __tablename__ = "usage_quotas"
+    __table_args__ = (
+        UniqueConstraint("scope", "user_id", "project_id", "metric", name="uq_usage_quota_target"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    scope: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=True
+    )
+    project_id: Mapped[str | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=True
+    )
+    metric: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    limit_value: Mapped[int] = mapped_column(Integer, nullable=False)
+    used_value: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    window_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utc_now, onupdate=_utc_now

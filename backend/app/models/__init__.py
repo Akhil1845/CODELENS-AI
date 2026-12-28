@@ -20,7 +20,9 @@ from backend.app.models.entities import (
     ProjectFile,
     ProjectMember,
     RepositorySource,
+    UsageQuota,
     User,
+    VaultCredential,
 )
 
 __all__ = [
@@ -43,5 +45,7 @@ __all__ = [
     "ProjectFile",
     "ProjectMember",
     "RepositorySource",
+    "UsageQuota",
     "User",
+    "VaultCredential",
 ]

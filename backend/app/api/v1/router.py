@@ -4,6 +4,8 @@ from fastapi import APIRouter
 
 from backend.app.api.v1.endpoints import (
     agents,
+    approvals,
+    audit,
     auth,
     chat,
     code,
@@ -18,10 +20,12 @@ from backend.app.api.v1.endpoints import (
     knowledge,
     organizations,
     projects,
+    quotas,
     reports,
     security,
     testing,
     users,
+    vault,
 )
 
 api_v1_router = APIRouter()
@@ -44,3 +48,7 @@ api_v1_router.include_router(github.router)
 api_v1_router.include_router(deployment.router)
 api_v1_router.include_router(generator.router)
 api_v1_router.include_router(reports.router)
+api_v1_router.include_router(vault.router)
+api_v1_router.include_router(approvals.router)
+api_v1_router.include_router(audit.router)
+api_v1_router.include_router(quotas.router)

@@ -47,7 +47,7 @@ def _build_test_client(tmp_path: Path) -> TestClient:
 
 
 def test_all_sqlalchemy_models_exported() -> None:
-    assert len(orm_models) == 20
+    assert len(orm_models) == 22
 
 
 def test_registration_accepts_frontend_name_field(tmp_path: Path) -> None:
@@ -711,7 +711,12 @@ def test_production_settings_require_configured_secret() -> None:
     with pytest.raises(PydanticValidationError):
         Settings(_env_file=None, app_env="production")
     assert len(
-        Settings(_env_file=None, app_env="production", secret_key="s" * 32).secret_key
+        Settings(
+            _env_file=None,
+            app_env="production",
+            secret_key="s" * 32,
+            vault_master_key="v" * 32,
+        ).secret_key
     ) == 32
 
 
