@@ -704,3 +704,15 @@ async def test_agent_outputs_carry_task_id() -> None:
     assert result["agent_outputs"]["alpha"]["task_id"] == task_id
     assert result["agent_outputs"]["beta"]["task_id"] == task_id
     assert result["agent_outputs"]["beta"]["status"] == AgentStatus.FAILED.value
+
+
+def test_model_router_registers_all_supported_providers() -> None:
+    router = ModelRouter()
+    assert set(router.list_providers()) == {
+        "ollama",
+        "openai",
+        "anthropic",
+        "gemini",
+        "groq",
+        "huggingface",
+    }

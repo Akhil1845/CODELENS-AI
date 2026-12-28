@@ -8,13 +8,20 @@ from functools import lru_cache
 from typing import Any
 
 from agent_engine.providers.base import LLMProviderAdapter
-from agent_engine.providers.cloud import AnthropicAdapter, GeminiAdapter, OpenAICompatibleAdapter
+from agent_engine.providers.cloud import (
+    AnthropicAdapter,
+    GeminiAdapter,
+    GroqAdapter,
+    HuggingFaceAdapter,
+    OpenAICompatibleAdapter,
+)
 from agent_engine.providers.ollama import OllamaProviderAdapter
 from backend.app.core.config import get_settings
 
 
 class ModelRouter:
-    """Routes LLM calls across Ollama and optional cloud adapters transparently."""
+    """Routes LLM calls across Ollama and optional cloud adapters (OpenAI, Anthropic, Gemini,
+    Groq, Hugging Face) transparently."""
 
     def __init__(
         self,
@@ -28,6 +35,8 @@ class ModelRouter:
             OpenAICompatibleAdapter(),
             AnthropicAdapter(),
             GeminiAdapter(),
+            GroqAdapter(),
+            HuggingFaceAdapter(),
         ]
         self._adapters: dict[str, LLMProviderAdapter] = {
             a.provider_name.lower(): a for a in default_adapters
