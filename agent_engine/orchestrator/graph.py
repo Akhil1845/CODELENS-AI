@@ -670,15 +670,51 @@ class CentralOrchestrator:
             duration_seconds=total_elapsed,
             details=evaluation_summary,
         )
+        pending_actions, fix_verification = self._collect_pending_actions(evaluated_outputs)
+        if pending_actions:
+            summary += f" Pending approval: {len(pending_actions)} proposed change set(s)."
         return {
             "status": overall.value,
             "summary": summary,
+            "pending_actions": pending_actions,
+            "fix_verification": fix_verification,
             "agent_outputs": evaluated_outputs,
             "evaluation_summary": evaluation_summary,
             "execution_logs": logs,
             "completed_at": completed_at,
             "total_execution_time": total_elapsed,
         }
+
+    @staticmethod
+    def _collect_pending_actions(
+        outputs: dict[str, dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """List proposals that still need human approval; never mark them applied/verified."""
+        pending: list[dict[str, Any]] = []
+        for aid, out in outputs.items():
+            meta = out.get("metadata") or {}
+            changes = (out.get("artifacts") or {}).get("proposed_changes") or []
+            if meta.get("requires_approval") and changes:
+                pending.append(
+                    {
+                        "agent_id": aid,
+                        "action": meta.get("approval_action", "apply_code_patch"),
+                        "files": [c.get("file_path") for c in changes if isinstance(c, dict)],
+                        "requires_approval": True,
+                        "applied": False,
+                    }
+                )
+        if not pending:
+            return [], {}
+        verification = {
+            "status": "not_verified",
+            "reason": (
+                "Proposed changes were not applied, so no test run reflects them. Any test "
+                "results in this workflow describe the unmodified workspace."
+            ),
+            "tests_ran_on_unmodified_workspace": "testing" in outputs,
+        }
+        return pending, verification
 
     def _build_config(self, thread_id: str | None) -> dict[str, Any] | None:
         if not self._checkpointer:

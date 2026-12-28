@@ -43,4 +43,6 @@ class WorkflowState(TypedDict, total=False):
     status: str
     started_at: str
     completed_at: str
+    pending_actions: list[dict[str, Any]]
+    fix_verification: dict[str, Any]
     total_execution_time: float

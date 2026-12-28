@@ -882,3 +882,45 @@ async def test_retry_and_timeout_parameters_override_defaults() -> None:
     assert result["retry_config"]["default_timeout_seconds"] == 0.1
     assert result["agent_outputs"]["flaky"]["status"] == AgentStatus.COMPLETED.value
     assert len(attempts) == 2
+
+
+async def test_aggregate_lists_unapplied_proposals_as_pending_actions() -> None:
+    async def _propose(agent_input: AgentInput) -> AgentOutput:
+        return AgentOutput(
+            agent_id="code_generation",
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            artifacts={"proposed_changes": [{"file_path": "a.py", "diff": "+x"}]},
+            metadata={"requires_approval": True, "approval_action": "apply_code_patch"},
+        )
+
+    registry = AgentRegistry()
+    registry.register(_StubAgent("code_generation", fn=_propose))
+    registry.register(_StubAgent("testing"))
+    result = await CentralOrchestrator(registry=registry).execute(
+        project_id="proj_pending",
+        project_path=None,
+        instruction="fix",
+        requested_agents=["code_generation", "testing"],
+    )
+    assert result["pending_actions"] == [
+        {
+            "agent_id": "code_generation",
+            "action": "apply_code_patch",
+            "files": ["a.py"],
+            "requires_approval": True,
+            "applied": False,
+        }
+    ]
+    assert result["fix_verification"]["status"] == "not_verified"
+    assert result["fix_verification"]["tests_ran_on_unmodified_workspace"] is True
+    assert "Pending approval" in result["summary"]
+
+    plain = await CentralOrchestrator(registry=registry).execute(
+        project_id="proj_pending",
+        project_path=None,
+        instruction="test",
+        requested_agents=["testing"],
+    )
+    assert plain["pending_actions"] == []
+    assert plain["fix_verification"] == {}
