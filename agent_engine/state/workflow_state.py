@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, TypedDict
+from typing import Annotated, Any, TypedDict
 
 from pydantic import BaseModel, Field
 
@@ -13,6 +13,15 @@ class RetryConfig(BaseModel):
     max_retries: int = Field(default=0, ge=0, le=5)
     retry_backoff_seconds: float = Field(default=0.0, ge=0.0, le=30.0)
     default_timeout_seconds: float | None = Field(default=None, gt=0.0, le=600.0)
+
+
+def append_or_reset(
+    current: list[dict[str, Any]] | None, update: list[dict[str, Any]] | None
+) -> list[dict[str, Any]]:
+    """Reducer for fan-out branch results: append branch updates; ``None`` clears the buffer."""
+    if update is None:
+        return []
+    return [*(current or []), *update]
 
 
 class WorkflowState(TypedDict, total=False):
@@ -47,3 +56,6 @@ class WorkflowState(TypedDict, total=False):
     memory_context: list[dict[str, Any]]
     fix_verification: dict[str, Any]
     total_execution_time: float
+    # Fan-out: each LangGraph ``Send`` branch runs one specialist and appends to ``branch_results``.
+    current_agent_id: str
+    branch_results: Annotated[list[dict[str, Any]], append_or_reset]

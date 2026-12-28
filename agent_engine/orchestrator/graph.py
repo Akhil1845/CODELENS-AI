@@ -11,7 +11,7 @@ from functools import lru_cache
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Command, interrupt
+from langgraph.types import Command, Send, interrupt
 
 from agent_engine.checkpoints.approval import (
     ApprovalDecision,
@@ -80,7 +80,8 @@ class CentralOrchestrator:
         builder.add_node("plan", self._plan_node)
         builder.add_node("approval_gate", self._approval_gate_node)
         builder.add_node("discovery_stage", self._discovery_stage_node)
-        builder.add_node("parallel_specialists", self._parallel_specialists_node)
+        builder.add_node("run_specialist", self._run_specialist_branch_node)
+        builder.add_node("join_specialists", self._join_specialists_node)
         builder.add_node("dependent_specialists", self._dependent_specialists_node)
         builder.add_node("aggregate", self._aggregate_node)
 
@@ -92,7 +93,7 @@ class CentralOrchestrator:
             {
                 "blocked": "aggregate",
                 "discovery": "discovery_stage",
-                "parallel": "parallel_specialists",
+                "run_specialist": "run_specialist",
                 "dependent": "dependent_specialists",
                 "aggregate": "aggregate",
             },
@@ -101,13 +102,14 @@ class CentralOrchestrator:
             "discovery_stage",
             self._route_after_discovery,
             {
-                "parallel": "parallel_specialists",
+                "run_specialist": "run_specialist",
                 "dependent": "dependent_specialists",
                 "aggregate": "aggregate",
             },
         )
+        builder.add_edge("run_specialist", "join_specialists")
         builder.add_conditional_edges(
-            "parallel_specialists",
+            "join_specialists",
             self._route_after_parallel,
             {
                 "dependent": "dependent_specialists",
@@ -119,9 +121,7 @@ class CentralOrchestrator:
         return builder.compile(checkpointer=self._checkpointer)
 
     def _discovery_targets(self, plan: list[str]) -> list[str]:
-        return [
-            aid for aid in ("project_analysis", *DISCOVERY_FANOUT_AGENTS) if aid in plan
-        ]
+        return [aid for aid in ("project_analysis", *DISCOVERY_FANOUT_AGENTS) if aid in plan]
 
     def _parallel_targets(self, plan: list[str], executed: set[str]) -> list[str]:
         candidates = [
@@ -144,16 +144,20 @@ class CentralOrchestrator:
     def _has_dependent_targets(self, plan: list[str], executed: set[str]) -> bool:
         return any(aid not in executed for aid in plan)
 
-    def _next_stage_after_discovery(self, state: WorkflowState) -> str:
+    def _fan_out(self, state: WorkflowState, targets: list[str]) -> list[Send]:
+        """One LangGraph branch per independent specialist; branches run in the same superstep."""
+        return [Send("run_specialist", {**state, "current_agent_id": aid}) for aid in targets]
+
+    def _next_stage_after_discovery(self, state: WorkflowState) -> str | list[Send]:
         plan = state.get("execution_plan", [])
         executed = set(state.get("agent_outputs", {}).keys())
-        if self._parallel_targets(plan, executed):
-            return "parallel"
+        if targets := self._parallel_targets(plan, executed):
+            return self._fan_out(state, targets)
         if self._has_dependent_targets(plan, executed):
             return "dependent"
         return "aggregate"
 
-    def _route_after_approval(self, state: WorkflowState) -> str:
+    def _route_after_approval(self, state: WorkflowState) -> str | list[Send]:
         if state.get("approval_required") and state.get("approval_status") in {
             ApprovalStatus.PENDING.value,
             ApprovalStatus.REJECTED.value,
@@ -165,13 +169,13 @@ class CentralOrchestrator:
         if self._discovery_targets(plan):
             return "discovery"
         executed = set(state.get("agent_outputs", {}).keys())
-        if self._parallel_targets(plan, executed):
-            return "parallel"
+        if targets := self._parallel_targets(plan, executed):
+            return self._fan_out(state, targets)
         if self._has_dependent_targets(plan, executed):
             return "dependent"
         return "aggregate"
 
-    def _route_after_discovery(self, state: WorkflowState) -> str:
+    def _route_after_discovery(self, state: WorkflowState) -> str | list[Send]:
         return self._next_stage_after_discovery(state)
 
     def _route_after_parallel(self, state: WorkflowState) -> str:
@@ -425,7 +429,10 @@ class CentralOrchestrator:
             )
 
             status_value = last_output.status.value
-            if status_value == AgentStatus.COMPLETED.value or status_value == AgentStatus.PARTIALLY_COMPLETED.value:
+            if (
+                status_value == AgentStatus.COMPLETED.value
+                or status_value == AgentStatus.PARTIALLY_COMPLETED.value
+            ):
                 record_event(
                     agent_events,
                     task_id=state["task_id"],
@@ -559,22 +566,31 @@ class CentralOrchestrator:
             "execution_logs": logs,
         }
 
-    async def _parallel_specialists_node(self, state: WorkflowState) -> dict[str, Any]:
-        plan = state.get("execution_plan", [])
+    async def _run_specialist_branch_node(self, state: WorkflowState) -> dict[str, Any]:
+        aid = state["current_agent_id"]
+        _, out, events = await self._run_single_agent(aid, state)
+        return {"branch_results": [{"agent_id": aid, "output": out, "events": events}]}
+
+    async def _join_specialists_node(self, state: WorkflowState) -> dict[str, Any]:
         outputs = dict(state.get("agent_outputs", {}))
         errors = list(state.get("errors", []))
         logs = list(state.get("execution_logs", []))
-
-        targets = self._parallel_targets(plan, set(outputs.keys()))
-        for aid, out, events in await self._run_batch(targets, state):
-            outputs[aid] = out
-            errors.extend(out.get("errors", []))
-            logs.extend(events)
+        plan = state.get("execution_plan", [])
+        branch_order = {aid: i for i, aid in enumerate(plan)}
+        for branch in sorted(
+            state.get("branch_results", []),
+            key=lambda b: branch_order.get(b["agent_id"], len(plan)),
+        ):
+            aid = branch["agent_id"]
+            outputs[aid] = branch["output"]
+            errors.extend(branch["output"].get("errors", []))
+            logs.extend(branch["events"])
 
         return {
             "agent_outputs": outputs,
             "errors": errors,
             "execution_logs": logs,
+            "branch_results": None,
         }
 
     async def _dependent_specialists_node(self, state: WorkflowState) -> dict[str, Any]:
@@ -744,9 +760,9 @@ class CentralOrchestrator:
         interrupts = final.pop("__interrupt__", None)
         if interrupts:
             payloads = [getattr(item, "value", item) for item in interrupts]
-            gate = next(
-                (p.get("approval_gate") for p in payloads if isinstance(p, dict)), None
-            ) or {}
+            gate = (
+                next((p.get("approval_gate") for p in payloads if isinstance(p, dict)), None) or {}
+            )
             final.update(
                 {
                     "status": AgentStatus.BLOCKED.value,

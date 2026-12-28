@@ -8,13 +8,14 @@ flowchart TD
     Plan --> Approval["approval_gate (Stateless Block or LangGraph interrupt)"]
     Approval -->|Blocked / Rejected| Aggregate["aggregate (Evaluate AgentOutput Contracts & Summarize)"]
     Approval -->|Approved: Discovery| Discovery["discovery_stage (project_analysis -> fan-out: technology, llm, agent, rag)"]
-    Approval -->|Approved: Parallel Only| Parallel["parallel_specialists (code_analysis, security, testing, devops, custom parallel)"]
+    Approval -->|"Approved: Send() per agent"| Branch["run_specialist × N (one LangGraph branch per independent specialist)"]
     Approval -->|Approved: Dependent Only| Dependent["dependent_specialists (layered topological execution)"]
-    Discovery -->|Parallel Targets| Parallel
+    Discovery -->|"Send() per parallel target"| Branch
     Discovery -->|Dependent Only| Dependent
     Discovery -->|No Remaining| Aggregate
-    Parallel -->|Dependent Targets| Dependent
-    Parallel -->|No Remaining| Aggregate
+    Branch --> Join["join_specialists (merge branch_results in plan order)"]
+    Join -->|Dependent Targets| Dependent
+    Join -->|No Remaining| Aggregate
     Dependent --> Aggregate
     Aggregate --> End(["END"])
 ```

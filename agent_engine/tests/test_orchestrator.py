@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any
 
@@ -983,3 +984,33 @@ async def test_agent_memory_feeds_previous_runs_into_agent_context() -> None:
     assert seen_memory[1][0]["agent_statuses"] == {"alpha": AgentStatus.COMPLETED.value}
     assert [r["instruction"] for r in memory.recent("proj_memory")] == ["run 1", "run 2"]
     assert memory.recent("other_project") == []
+
+
+async def test_independent_specialists_run_as_parallel_langgraph_branches() -> None:
+    async def _slow(agent_input: AgentInput) -> AgentOutput:
+        await asyncio.sleep(0.3)
+        return AgentOutput(
+            agent_id=str(agent_input.parameters.get("_agent", "x")),
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+        )
+
+    registry = AgentRegistry()
+    for aid in ("branch_a", "branch_b", "branch_c"):
+        registry.register(_StubAgent(aid, fn=_slow))
+    orchestrator = CentralOrchestrator(registry=registry)
+    graph_nodes = set(orchestrator._graph.get_graph().nodes)
+    assert {"run_specialist", "join_specialists"} <= graph_nodes
+    assert "parallel_specialists" not in graph_nodes
+
+    started = time.perf_counter()
+    result = await orchestrator.execute(
+        project_id="proj_fanout",
+        project_path=None,
+        instruction="fan out",
+        requested_agents=["branch_c", "branch_a", "branch_b"],
+    )
+    elapsed = time.perf_counter() - started
+    assert set(result["agent_outputs"]) == {"branch_a", "branch_b", "branch_c"}
+    assert elapsed < 0.8
+    assert "branch_results" not in result or result["branch_results"] == []
