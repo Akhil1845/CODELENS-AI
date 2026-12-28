@@ -118,7 +118,9 @@ def extract_llm_options(agent_input: AgentInput) -> dict[str, Any]:
     raw_temp = params.get("temperature")
     temperature = float(raw_temp) if isinstance(raw_temp, int | float) else 0.1
     allow_fallback = params.get("allow_fallback", True)
+    offline = params.get("offline")
     return {
+        "offline": bool(offline) if offline is not None else None,
         "provider": str(provider) if provider else None,
         "model": str(model) if model else None,
         "temperature": temperature,

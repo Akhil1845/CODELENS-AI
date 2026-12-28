@@ -716,3 +716,60 @@ def test_model_router_registers_all_supported_providers() -> None:
         "groq",
         "huggingface",
     }
+
+
+class _RecordingAdapter:
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self.calls: list[str | None] = []
+
+    @property
+    def provider_name(self) -> str:
+        return self._name
+
+    @property
+    def default_model(self) -> str:
+        return f"{self._name}-default"
+
+    def is_configured(self) -> bool:
+        return True
+
+    async def check_availability(self) -> dict[str, Any]:
+        return {"provider": self._name, "configured": True}
+
+    async def generate(self, prompt: str, *, model: str | None = None, **_: Any) -> dict[str, Any]:
+        self.calls.append(model)
+        return {"available": True, "provider": self._name, "model": model, "text": "ok"}
+
+
+async def test_model_router_complexity_profiles_and_offline_mode() -> None:
+    ollama = _RecordingAdapter("ollama")
+    groq = _RecordingAdapter("groq")
+    router = ModelRouter(
+        adapters=[ollama, groq],  # type: ignore[list-item]
+        default_provider="ollama",
+        complexity_routes={"code": "groq:llama-3.3-70b", "simple": "ollama:llama3.2:3b"},
+        offline_only=False,
+    )
+    assert router.resolve_route(task_type="code_generation") == ("groq", "llama-3.3-70b")
+    assert router.resolve_route(task_type="documentation") == ("ollama", "llama3.2:3b")
+    assert router.resolve_route(task_type="debugging") == ("ollama", None)
+    assert router.resolve_route(task_type="code_generation", provider="ollama") == (
+        "ollama",
+        None,
+    )
+
+    routed = await router.generate("x", task_type="code_generation", allow_fallback=False)
+    assert routed["provider"] == "groq"
+    assert groq.calls == ["llama-3.3-70b"]
+
+    offline = await router.generate("x", task_type="code_generation", offline=True)
+    assert offline["available"] is True
+    assert offline["provider"] == "ollama"
+    assert groq.calls == ["llama-3.3-70b"]
+
+    refused = await router.generate("x", provider="groq", offline=True)
+    assert refused["available"] is False
+    assert refused["error_type"] == "not_configured"
+    assert "Offline mode" in refused["error"]
+    assert groq.calls == ["llama-3.3-70b"]

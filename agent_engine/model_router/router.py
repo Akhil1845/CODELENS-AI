@@ -7,6 +7,7 @@ from collections import Counter
 from functools import lru_cache
 from typing import Any
 
+from agent_engine.model_router.profiles import complexity_for_task, parse_route
 from agent_engine.providers.base import LLMProviderAdapter
 from agent_engine.providers.cloud import (
     AnthropicAdapter,
@@ -16,6 +17,7 @@ from agent_engine.providers.cloud import (
     OpenAICompatibleAdapter,
 )
 from agent_engine.providers.ollama import OllamaProviderAdapter
+from agent_engine.settings import get_agent_settings
 from backend.app.core.config import get_settings
 
 
@@ -29,6 +31,8 @@ class ModelRouter:
         *,
         default_provider: str | None = None,
         agent_model_routes: dict[str, tuple[str, str | None]] | None = None,
+        complexity_routes: dict[str, str] | None = None,
+        offline_only: bool | None = None,
     ) -> None:
         default_adapters: list[LLMProviderAdapter] = adapters or [
             OllamaProviderAdapter(),
@@ -45,6 +49,8 @@ class ModelRouter:
         self._agent_model_routes: dict[str, tuple[str, str | None]] = {
             k: (prov.lower(), mdl) for k, (prov, mdl) in (agent_model_routes or {}).items()
         }
+        self._complexity_routes = complexity_routes
+        self._offline_only = offline_only
         self._usage_counter: Counter[str] = Counter()
         self._error_counter: Counter[str] = Counter()
         self._last_errors: dict[str, str] = {}
@@ -61,6 +67,25 @@ class ModelRouter:
             return self._default_provider_override
         return get_settings().default_llm_provider.lower()
 
+    def is_offline_only(self) -> bool:
+        if self._offline_only is not None:
+            return self._offline_only
+        return get_agent_settings().llm_offline_only
+
+    def _complexity_route(self, task_type: str | None) -> tuple[str, str | None] | None:
+        complexity = complexity_for_task(task_type)
+        if complexity is None:
+            return None
+        if self._complexity_routes is not None:
+            return parse_route(self._complexity_routes.get(complexity))
+        settings = get_agent_settings()
+        spec = {
+            "simple": settings.llm_route_simple,
+            "code": settings.llm_route_code,
+            "reasoning": settings.llm_route_reasoning,
+        }[complexity]
+        return parse_route(spec)
+
     def resolve_route(
         self,
         *,
@@ -68,11 +93,18 @@ class ModelRouter:
         model: str | None = None,
         task_type: str | None = None,
     ) -> tuple[str, str | None]:
-        """Resolve target ``(provider, model)`` using explicit args, task routes, or default."""
+        """Resolve ``(provider, model)``.
+
+        Precedence: explicit args, per-task routes, task-complexity profile, default provider.
+        """
         routed_provider: str | None = None
         routed_model: str | None = None
         if task_type and task_type in self._agent_model_routes:
             routed_provider, routed_model = self._agent_model_routes[task_type]
+        else:
+            profile_route = self._complexity_route(task_type)
+            if profile_route is not None:
+                routed_provider, routed_model = profile_route
 
         chosen_provider = (
             provider or routed_provider or self._effective_default_provider()
@@ -88,6 +120,7 @@ class ModelRouter:
             statuses[name] = await adapter.check_availability()
         return {
             "default_provider": self._effective_default_provider(),
+            "offline_only": self.is_offline_only(),
             "providers": statuses,
             "usage_calls": dict(self._usage_counter),
             "error_counts": dict(self._error_counter),
@@ -105,14 +138,37 @@ class ModelRouter:
         temperature: float = 0.1,
         timeout_seconds: float = 30.0,
         allow_fallback: bool = True,
+        offline: bool | None = None,
     ) -> dict[str, Any]:
+        offline_only = self.is_offline_only() if offline is None else offline
+        if offline_only and provider is None:
+            provider = "ollama"
         preferred, target_model = self.resolve_route(
             provider=provider,
             model=model,
             task_type=task_type,
         )
+        if offline_only and preferred != "ollama":
+            msg = f"Offline mode only allows the local 'ollama' provider, not '{preferred}'."
+            self._error_counter[preferred] += 1
+            self._last_errors[preferred] = msg
+            return {
+                "available": False,
+                "provider": preferred,
+                "model": target_model,
+                "error_type": "not_configured",
+                "error": msg,
+                "attempts": [
+                    {
+                        "provider": preferred,
+                        "model": target_model,
+                        "error_type": "not_configured",
+                        "error": msg,
+                    }
+                ],
+            }
         order = [preferred]
-        if allow_fallback:
+        if allow_fallback and not offline_only:
             for candidate in self._adapters:
                 if candidate != preferred:
                     order.append(candidate)
