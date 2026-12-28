@@ -45,7 +45,13 @@ class SsoProviderResponse(BaseModel):
     created_at: datetime
 
 
-def _ensure_org_access(db: Session, org_id: str, user: User) -> None:
+def _ensure_org_access(
+    db: Session,
+    org_id: str,
+    user: User,
+    *,
+    require_manage: bool = False,
+) -> None:
     if user.role == UserRole.ADMIN.value:
         return
     mem = (
@@ -58,6 +64,11 @@ def _ensure_org_access(db: Session, org_id: str, user: User) -> None:
     )
     if not mem:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found.")
+    if require_manage and mem.role not in {UserRole.OWNER.value, UserRole.ADMIN.value}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Organization owner or admin permission required.",
+        )
 
 
 @router.get("/providers", response_model=list[SsoProviderResponse])
@@ -93,7 +104,7 @@ def create_sso_provider(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> SsoProviderResponse:
-    _ensure_org_access(db, payload.organization_id, current_user)
+    _ensure_org_access(db, payload.organization_id, current_user, require_manage=True)
     row = SsoProviderConfig(
         organization_id=payload.organization_id,
         protocol=payload.protocol,

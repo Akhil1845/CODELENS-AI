@@ -14,7 +14,6 @@ import {
   createProject,
   fetchCurrentUser,
   fetchProjects,
-  getAuthToken,
   logoutRequest,
 } from '../services/api';
 
@@ -78,7 +77,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [projectsLoading, setProjectsLoading] = useState(true);
   const [projectsError, setProjectsError] = useState<string | null>(null);
 
-  const [authLoading, setAuthLoading] = useState<boolean>(() => Boolean(getAuthToken()));
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [healthState, setHealthState] = useState<AsyncHealthState>('loading');
   const [healthServices, setHealthServices] = useState<ServiceHealthItem[]>(initialServices);
   const [healthError, setHealthError] = useState<string | null>(null);
@@ -124,12 +123,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshProjects = useCallback(async () => {
-    if (!getAuthToken()) {
-      setProjects([]);
-      setProjectsError(null);
-      setProjectsLoading(false);
-      return;
-    }
     setProjectsLoading(true);
     setProjectsError(null);
     try {
@@ -175,14 +168,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         // Ignore session hydration failure when backend is unreachable
       } finally {
         setAuthLoading(false);
-        await refreshProjects();
       }
     })();
-  }, [refreshHealth, refreshProjects]);
+  }, [refreshHealth]);
 
   useEffect(() => {
     if (user) {
       void refreshProjects();
+    } else {
+      setProjects([]);
+      setProjectsLoading(false);
     }
   }, [user, refreshProjects]);
 

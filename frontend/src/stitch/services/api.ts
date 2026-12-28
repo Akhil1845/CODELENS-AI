@@ -23,33 +23,26 @@ export const API_BASE_URL =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') ||
   '/api/v1';
 
-export const AUTH_TOKEN_KEY = 'codelens_token';
+export const CSRF_COOKIE_NAME = 'codelens_csrf';
 
-export function getAuthToken(): string | null {
+export function getCsrfToken(): string | null {
   try {
-    return localStorage.getItem(AUTH_TOKEN_KEY) ?? sessionStorage.getItem(AUTH_TOKEN_KEY);
+    const match = document.cookie
+      .split('; ')
+      .find((row) => row.startsWith(`${CSRF_COOKIE_NAME}=`));
+    return match ? decodeURIComponent(match.split('=').slice(1).join('=')) : null;
   } catch {
     return null;
   }
 }
 
-export function setAuthToken(token: string | null, persistent = true): void {
-  try {
-    if (!token) {
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-      sessionStorage.removeItem(AUTH_TOKEN_KEY);
-      return;
-    }
-    if (persistent) {
-      localStorage.setItem(AUTH_TOKEN_KEY, token);
-      sessionStorage.removeItem(AUTH_TOKEN_KEY);
-    } else {
-      sessionStorage.setItem(AUTH_TOKEN_KEY, token);
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-    }
-  } catch {
-    // Ignore storage errors in restricted environments
+function buildMutationHeaders(base?: HeadersInit): Headers {
+  const headers = new Headers(base);
+  const csrf = getCsrfToken();
+  if (csrf && !headers.has('X-CSRF-Token')) {
+    headers.set('X-CSRF-Token', csrf);
   }
+  return headers;
 }
 
 export type ApiErrorKind = 'unreachable' | 'unauthorized' | 'conflict' | 'http' | 'not_implemented';
@@ -68,13 +61,11 @@ export class ApiError extends Error {
 
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const url = `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
-  const headers = new Headers(init.headers);
+  const method = (init.method || 'GET').toUpperCase();
+  const isMutation = !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  const headers = isMutation ? buildMutationHeaders(init.headers) : new Headers(init.headers);
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
-  }
-  const token = getAuthToken();
-  if (token && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${token}`);
   }
 
   let response: Response;
@@ -306,9 +297,6 @@ export async function loginRequest(
     method: 'POST',
     body: JSON.stringify({ email, password, remember_me: rememberMe }),
   });
-  if (typeof data.access_token === 'string' && data.access_token) {
-    setAuthToken(data.access_token, rememberMe);
-  }
   const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
   return mapUserProfile(userObj, email, email);
 }
@@ -328,23 +316,16 @@ export async function registerRequest(payload: {
       google_signup_token: payload.google_signup_token,
     }),
   });
-  if (typeof data.access_token === 'string' && data.access_token) {
-    setAuthToken(data.access_token);
-  }
   const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
   return mapUserProfile(userObj, payload.name, payload.email);
 }
 
 export async function fetchCurrentUser(): Promise<UserProfile | null> {
-  if (!getAuthToken()) {
-    return null;
-  }
   try {
     const data = await requestJson<Record<string, unknown>>('/users/me');
     return mapUserProfile(data);
   } catch (err) {
     if (err instanceof ApiError && err.kind === 'unauthorized') {
-      setAuthToken(null);
       return null;
     }
     throw err;
@@ -380,9 +361,6 @@ export async function googleSignInRequest(
       email: typeof data.email === 'string' ? data.email : '',
       fullName: typeof data.full_name === 'string' ? data.full_name : '',
     };
-  }
-  if (typeof data.access_token === 'string' && data.access_token) {
-    setAuthToken(data.access_token);
   }
   const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
   return { status: 'authenticated', user: mapUserProfile(userObj) };
@@ -427,19 +405,15 @@ export async function changePassword(
 }
 
 export async function logoutRequest(): Promise<void> {
-  const token = getAuthToken();
-  if (token) {
-    try {
-      await fetch(`${API_BASE_URL}/auth/logout`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-    } catch {
-      // Clear local session even if backend is unreachable
-    }
+  try {
+    await fetch(`${API_BASE_URL}/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildMutationHeaders(),
+    });
+  } catch {
+    // Clear local session even if backend is unreachable
   }
-  setAuthToken(null);
 }
 
 function normalizeProjectStatus(raw: unknown): string | undefined {
@@ -517,17 +491,12 @@ export async function createProject(input: {
     const projectId = String(created.id ?? '');
     const formData = new FormData();
     formData.append('file', input.zipFile);
-    const token = getAuthToken();
-    const uploadHeaders = new Headers();
-    if (token) {
-      uploadHeaders.set('Authorization', `Bearer ${token}`);
-    }
     const uploadResp = await fetch(
       `${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/upload`,
       {
         method: 'POST',
         credentials: 'include',
-        headers: uploadHeaders,
+        headers: buildMutationHeaders(),
         body: formData,
       }
     );
@@ -732,13 +701,10 @@ export async function revokeVaultCredential(
 }
 
 export async function deleteVaultCredential(credentialId: string): Promise<void> {
-  const token = getAuthToken();
-  const headers = new Headers();
-  if (token) headers.set('Authorization', `Bearer ${token}`);
   const resp = await fetch(`${API_BASE_URL}/vault/${encodeURIComponent(credentialId)}`, {
     method: 'DELETE',
     credentials: 'include',
-    headers,
+    headers: buildMutationHeaders(),
   });
   if (!resp.ok) {
     throw new ApiError(`Delete failed (${resp.status})`, 'http', resp.status);
@@ -800,12 +766,8 @@ export async function fetchAuditLogs(): Promise<AuditLogItem[]> {
 }
 
 export async function downloadAuditExport(format: 'json' | 'csv'): Promise<void> {
-  const token = getAuthToken();
-  const headers = new Headers();
-  if (token) headers.set('Authorization', `Bearer ${token}`);
   const resp = await fetch(`${API_BASE_URL}/audit/export?format=${format}`, {
     credentials: 'include',
-    headers,
   });
   if (!resp.ok) {
     throw new ApiError(`Audit export failed (${resp.status})`, 'http', resp.status);
@@ -923,11 +885,10 @@ export async function downloadGeneratedProjectZip(input: {
   description: string;
   stack?: 'auto' | 'python-fastapi' | 'node-express';
 }): Promise<Blob> {
-  const token = getAuthToken();
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
+  const headers = buildMutationHeaders({ 'Content-Type': 'application/json' });
   const res = await fetch(`${API_BASE_URL}/generator/project/download`, {
     method: 'POST',
+    credentials: 'include',
     headers,
     body: JSON.stringify({ ...input, verify_in_sandbox: false }),
   });

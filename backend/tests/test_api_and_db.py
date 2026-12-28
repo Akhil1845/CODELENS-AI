@@ -417,6 +417,7 @@ def test_health_and_project_crud_and_safe_zip_upload(tmp_path: Path) -> None:
         assert me.status_code == 200
         assert me.json()["email"] == "dev1@codelens.local"
 
+        client.cookies.clear()
         assert client.get("/api/v1/projects").status_code == 401
         auth_headers = {"Authorization": f"Bearer {token}"}
 

@@ -98,11 +98,24 @@ def approve_plugin(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> PluginResponse:
+    if current_user.role != UserRole.ADMIN.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only an independent administrator can approve plugins.",
+        )
     plugin = db.query(PluginRecord).filter(PluginRecord.id == plugin_id).first()
     if not plugin:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Plugin not found.")
-    if plugin.owner_id != current_user.id and current_user.role != UserRole.ADMIN.value:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Plugin not found.")
+    if plugin.owner_id == current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Plugin owners cannot approve their own submissions.",
+        )
+    if plugin.status != "pending_review":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Plugin cannot be approved from status '{plugin.status}'.",
+        )
     plugin.status = "enabled"
     plugin.approved_by = current_user.id
     _audit.record(

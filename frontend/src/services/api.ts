@@ -18,16 +18,30 @@ const baseURL = import.meta.env.VITE_API_BASE_URL || "/api/v1";
 export const apiClient = axios.create({
   baseURL,
   timeout: 30000,
+  withCredentials: true,
   headers: {
     "Content-Type": "application/json",
   },
 });
 
+function readCsrfCookie(): string | null {
+  try {
+    const match = document.cookie
+      .split("; ")
+      .find((row) => row.startsWith("codelens_csrf="));
+    return match ? decodeURIComponent(match.split("=").slice(1).join("=")) : null;
+  } catch {
+    return null;
+  }
+}
+
 apiClient.interceptors.request.use((config) => {
-  const token =
-    localStorage.getItem("codelens_token") ?? sessionStorage.getItem("codelens_token");
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
+  const method = (config.method || "get").toUpperCase();
+  if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+    const csrf = readCsrfCookie();
+    if (csrf) {
+      config.headers["X-CSRF-Token"] = csrf;
+    }
   }
   return config;
 });
