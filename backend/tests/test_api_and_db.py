@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 from pathlib import Path
 
@@ -175,3 +176,23 @@ def test_agent_run_routes_workflow_and_approval_resume(tmp_path: Path) -> None:
 
         missing = client.post("/api/v1/agents/approvals/unknown", json={"approved": True})
         assert missing.status_code == 404
+
+        with client.stream(
+            "POST",
+            "/api/v1/agents/run/stream",
+            json={
+                "project_id": project_id,
+                "instruction": "Analyze the project",
+                "workflow_name": "project_analysis",
+            },
+        ) as stream:
+            assert stream.headers["content-type"].startswith("text/event-stream")
+            raw = "".join(stream.iter_text())
+        events = [block for block in raw.split("\n\n") if block.strip()]
+        names = [block.split("\n", 1)[0].removeprefix("event: ") for block in events]
+        assert names[-1] == "result"
+        assert names.count("progress") >= 3
+        assert '"workflow_started"' in events[0]
+        final = json.loads(events[-1].split("data: ", 1)[1])
+        assert final["agent_outputs"]["project_analysis"]["status"] == "completed"
+        assert final["execution_id"]

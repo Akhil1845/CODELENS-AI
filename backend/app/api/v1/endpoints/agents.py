@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from agent_engine.model_router.router import get_model_router
@@ -65,6 +69,24 @@ def _to_response(
     )
 
 
+def _execute_kwargs(payload: AgentRunRequest, project_id: str, workspace: str) -> dict[str, Any]:
+    parameters = dict(payload.parameters)
+    if payload.auto_route:
+        parameters["auto_route"] = True
+    return {
+        "project_id": project_id,
+        "project_path": workspace,
+        "instruction": payload.instruction,
+        "requested_agents": payload.agents,
+        "workflow_name": payload.workflow_name,
+        "parameters": parameters,
+        "provider": payload.provider,
+        "model": payload.model,
+        "max_retries": payload.max_retries,
+        "default_timeout_seconds": payload.timeout_seconds,
+    }
+
+
 @router.post("/run", response_model=AgentRunResponse)
 async def run_agent_workflow(
     payload: AgentRunRequest,
@@ -73,22 +95,58 @@ async def run_agent_workflow(
 ) -> AgentRunResponse:
     project = project_service.get_project(db, payload.project_id)
     workspace = resolve_project_workspace(project)
-    parameters = dict(payload.parameters)
-    if payload.auto_route:
-        parameters["auto_route"] = True
     result = await get_orchestrator().execute(
-        project_id=project.id,
-        project_path=str(workspace),
-        instruction=payload.instruction,
-        requested_agents=payload.agents,
-        workflow_name=payload.workflow_name,
-        parameters=parameters,
-        provider=payload.provider,
-        model=payload.model,
-        max_retries=payload.max_retries,
-        default_timeout_seconds=payload.timeout_seconds,
+        **_execute_kwargs(payload, project.id, str(workspace))
     )
     return _to_response(db, project_id=project.id, instruction=payload.instruction, result=result)
+
+
+def _sse(event: str, data: Any) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+@router.post("/run/stream")
+async def stream_agent_workflow(
+    payload: AgentRunRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    project_service: ProjectService = Depends(get_project_service),
+) -> StreamingResponse:
+    """Server-sent events: one ``progress`` event per recorded execution event, then ``result``."""
+    project = project_service.get_project(db, payload.project_id)
+    workspace = resolve_project_workspace(project)
+    kwargs = _execute_kwargs(payload, project.id, str(workspace))
+    db_dependency = request.app.dependency_overrides.get(get_db, get_db)
+
+    async def _events() -> AsyncIterator[str]:
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        task = asyncio.create_task(get_orchestrator().execute(**kwargs, on_event=queue.put_nowait))
+        while not task.done() or not queue.empty():
+            getter = asyncio.ensure_future(queue.get())
+            done, _ = await asyncio.wait({getter, task}, return_when=asyncio.FIRST_COMPLETED)
+            if getter in done:
+                yield _sse("progress", getter.result())
+            else:
+                getter.cancel()
+        try:
+            result = task.result()
+        except Exception as exc:  # surfaced to the client, never swallowed
+            yield _sse("error", {"detail": str(exc)})
+            return
+        session_gen = db_dependency()
+        session = next(session_gen)
+        try:
+            response = _to_response(
+                session,
+                project_id=kwargs["project_id"],
+                instruction=payload.instruction,
+                result=result,
+            )
+        finally:
+            session_gen.close()
+        yield _sse("result", response.model_dump(mode="json"))
+
+    return StreamingResponse(_events(), media_type="text/event-stream")
 
 
 @router.post("/approvals/{thread_id}", response_model=AgentRunResponse)
