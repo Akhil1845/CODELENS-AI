@@ -579,3 +579,40 @@ async def test_testing_agent_interprets_supplied_pytest_report(tmp_path: Path) -
         _make_input(project_path=str(tmp_path), parameters={"test_report": "no summary"})
     )
     assert "no recognizable pytest summary" in garbage.errors[0]
+
+
+async def test_documentation_doc_types_fall_back_to_verified_facts() -> None:
+    failing = _RecordingProvider(
+        response=build_error_response(
+            provider="ollama", model="m", error="down", error_type="unreachable"
+        )
+    )
+    knowledge_mock = MagicMock()
+    knowledge_mock.retrieve_context.return_value = RetrievalResponse(
+        project_id="proj_spec_1", query="q"
+    )
+    toolbox = SharedAgentToolbox(
+        knowledge=knowledge_mock,
+        model_router=ModelRouter(adapters=[failing], default_provider="ollama"),
+    )
+    intel = {
+        "architecture_summary": "FastAPI service.",
+        "languages": [{"name": "Python"}],
+        "frameworks": [{"name": "FastAPI"}],
+    }
+    readme = await DocumentationAgent(toolbox=toolbox).execute(
+        _make_input(context={"intelligence_report": intel}, parameters={"doc_type": "readme"})
+    )
+    doc = readme.artifacts["documentation_markdown"]
+    assert readme.artifacts["doc_type"] == "readme"
+    assert "## Languages\n- Python" in doc and "## Frameworks\n- FastAPI" in doc
+    assert "Databases" not in doc
+    query = knowledge_mock.retrieve_context.call_args.args[1]
+    assert "usage" in query
+
+    unknown = await DocumentationAgent(toolbox=toolbox).execute(
+        _make_input(context={"intelligence_report": intel}, parameters={"doc_type": "poem"})
+    )
+    assert unknown.artifacts["doc_type"] == "summary"
+    assert unknown.status == AgentStatus.PARTIALLY_COMPLETED
+    assert "Unknown doc_type" in unknown.errors[0]
