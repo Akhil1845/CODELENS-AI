@@ -616,3 +616,38 @@ async def test_documentation_doc_types_fall_back_to_verified_facts() -> None:
     assert unknown.artifacts["doc_type"] == "summary"
     assert unknown.status == AgentStatus.PARTIALLY_COMPLETED
     assert "Unknown doc_type" in unknown.errors[0]
+
+
+async def test_code_review_merges_quality_duplication_and_security_findings() -> None:
+    knowledge_mock = MagicMock()
+    knowledge_mock.retrieve_context.return_value = RetrievalResponse(
+        project_id="proj_spec_1", query="q"
+    )
+    ctx = {
+        "agent_outputs": {
+            "code_analysis": {
+                "status": "completed",
+                "findings": [
+                    {"category": "duplicate_code", "title": "dup"},
+                    {"category": "syntax_error", "title": "bad"},
+                    {"category": "inventory", "title": "ignored"},
+                ],
+            },
+            "rag_discovery": {"status": "completed"},
+            "security": {
+                "status": "completed",
+                "findings": [{"category": "secret_exposure", "title": "key"}],
+            },
+        }
+    }
+    out = await CodeReviewAgent(toolbox=SharedAgentToolbox(knowledge=knowledge_mock)).execute(
+        _make_input(context=ctx)
+    )
+    assert out.status == AgentStatus.COMPLETED
+    assert out.artifacts["category_counts"] == {
+        "duplicate_code": 1,
+        "syntax_error": 1,
+        "secret_exposure": 1,
+    }
+    assert len(out.artifacts["security_concerns"]) == 1
+    assert "1 security concern(s)" in out.summary
