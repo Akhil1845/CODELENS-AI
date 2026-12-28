@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -9,6 +11,7 @@ from sqlalchemy.orm import Session
 from backend.app.database.session import get_db
 from backend.app.dependencies.auth import get_accessible_project, get_current_user
 from backend.app.models.entities import User
+from code_engine.generator.project_builder import build_and_verify_project
 
 router = APIRouter(prefix="/generator", tags=["Generator"])
 
@@ -21,6 +24,75 @@ class GenerateArtifactRequest(BaseModel):
 class GenerateArtifactResponse(BaseModel):
     filename: str
     content: str
+
+
+class GenerateProjectRequest(BaseModel):
+    project_name: str = Field(min_length=2, max_length=120)
+    description: str = Field(min_length=5, max_length=4000)
+    stack: Literal["auto", "python-fastapi", "node-express"] = "auto"
+    include_database: bool | None = None
+    verify_in_sandbox: bool = True
+    project_id: str | None = Field(default=None, max_length=128)
+
+
+class GeneratedFileSchema(BaseModel):
+    path: str
+    language: str
+    content: str
+
+
+class GenerateProjectResponse(BaseModel):
+    project_name: str
+    slug: str
+    stack: str
+    include_database: bool
+    entry_command: str
+    files: list[GeneratedFileSchema]
+    verified: bool
+    verification_status: str
+    verification_exit_code: int | None = None
+    verification_stdout: str = ""
+    verification_stderr: str = ""
+    verification_error: str | None = None
+
+
+@router.post("/project", response_model=GenerateProjectResponse)
+def generate_full_project(
+    payload: GenerateProjectRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> GenerateProjectResponse:
+    """Generate a multi-file runnable project and verify it inside the Docker sandbox."""
+    project_id = "generator_preview"
+    if payload.project_id:
+        project = get_accessible_project(db, payload.project_id, current_user)
+        project_id = project.id
+
+    built = build_and_verify_project(
+        project_name=payload.project_name,
+        description=payload.description,
+        stack=payload.stack,
+        include_database=payload.include_database,
+        verify_in_sandbox=payload.verify_in_sandbox,
+        project_id=project_id,
+    )
+    return GenerateProjectResponse(
+        project_name=built.project_name,
+        slug=built.slug,
+        stack=built.stack,
+        include_database=built.include_database,
+        entry_command=built.entry_command,
+        files=[
+            GeneratedFileSchema(path=f.path, language=f.language, content=f.content)
+            for f in built.files
+        ],
+        verified=built.verified,
+        verification_status=built.verification_status,
+        verification_exit_code=built.verification_exit_code,
+        verification_stdout=built.verification_stdout,
+        verification_stderr=built.verification_stderr,
+        verification_error=built.verification_error,
+    )
 
 
 @router.post("", response_model=GenerateArtifactResponse)

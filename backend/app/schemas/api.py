@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from shared.enums import AgentStatus, EvidenceStatus, ProjectSourceType, UserRole
 from shared.schemas import (
@@ -243,6 +243,44 @@ class TestGenerateRequest(BaseModel):
 
 class GitHubInspectRequest(BaseModel):
     project_id: str
+    repo_url: str | None = Field(default=None, max_length=500)
+
+    @field_validator("repo_url")
+    @classmethod
+    def _validate_github_repo_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        import re
+        from urllib.parse import urlparse
+
+        raw = value.strip()
+        if not raw:
+            raise ValueError("Repository URL must not be empty.")
+        parsed = urlparse(raw)
+        if parsed.scheme.lower() != "https":
+            raise ValueError("Repository URL must use the https:// scheme.")
+        if parsed.username or parsed.password:
+            raise ValueError("Repository URL must not include embedded credentials.")
+        host = (parsed.hostname or "").lower()
+        if host not in {"github.com", "www.github.com"} or parsed.port is not None:
+            raise ValueError("Repository URL host must be github.com.")
+        if parsed.query or parsed.fragment or parsed.params:
+            raise ValueError("Repository URL must not contain query parameters or fragments.")
+        parts = [seg for seg in parsed.path.split("/") if seg]
+        if len(parts) != 2:
+            raise ValueError("Repository URL must follow https://github.com/<owner>/<repo>.")
+        owner, repo = parts
+        if repo.endswith(".git"):
+            repo = repo[:-4]
+        segment_re = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9])?$")
+        if (
+            not segment_re.match(owner)
+            or not segment_re.match(repo)
+            or ".." in owner
+            or ".." in repo
+        ):
+            raise ValueError("Invalid GitHub owner or repository name.")
+        return f"https://github.com/{owner}/{repo}"
 
 
 class GitHubPreparePRRequest(BaseModel):

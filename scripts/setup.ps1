@@ -33,3 +33,13 @@ npm install
 Pop-Location
 
 Write-Host "Setup complete. Run .\scripts\dev.ps1 to start services." -ForegroundColor Green
+if (Get-Command docker -ErrorAction SilentlyContinue) {
+    docker info *> $null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "Pre-pulling Docker sandbox runtime images..." -ForegroundColor Cyan
+        docker pull python:3.12-slim
+        docker pull node:20-alpine
+        docker pull eclipse-temurin:21-jdk-alpine
+        docker pull gcc:14-bookworm
+    }
+}

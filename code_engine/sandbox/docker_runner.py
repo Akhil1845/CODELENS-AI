@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,6 +24,7 @@ class LanguageAdapter:
     image_override: str | None
     build_cmd: tuple[str, ...]
     needs_tmpfs: bool = False
+    tmpfs_exec: bool = False
 
 
 LANGUAGE_ADAPTERS: dict[str, LanguageAdapter] = {
@@ -55,18 +57,21 @@ LANGUAGE_ADAPTERS: dict[str, LanguageAdapter] = {
         image_override="gcc:14-bookworm",
         build_cmd=("sh", "-c", "gcc {target} -O2 -o /tmp/a.out && /tmp/a.out"),
         needs_tmpfs=True,
+        tmpfs_exec=True,
     ),
     "cpp": LanguageAdapter(
         default_filename="_sandbox_entry.cpp",
         image_override="gcc:14-bookworm",
         build_cmd=("sh", "-c", "g++ {target} -std=c++17 -O2 -o /tmp/a.out && /tmp/a.out"),
         needs_tmpfs=True,
+        tmpfs_exec=True,
     ),
     "c++": LanguageAdapter(
         default_filename="_sandbox_entry.cpp",
         image_override="gcc:14-bookworm",
         build_cmd=("sh", "-c", "g++ {target} -std=c++17 -O2 -o /tmp/a.out && /tmp/a.out"),
         needs_tmpfs=True,
+        tmpfs_exec=True,
     ),
 }
 
@@ -91,6 +96,51 @@ class DockerSandboxRunner:
             return False, proc.stderr.strip() or "Docker daemon is not running."
         except Exception as exc:
             return False, f"Docker check failed: {type(exc).__name__}: {exc}"
+
+    def ensure_image(
+        self,
+        docker_bin: str,
+        image: str,
+        *,
+        pull_timeout_seconds: int = 180,
+        auto_pull: bool = True,
+    ) -> tuple[bool, str]:
+        """Ensure a sandbox image is present locally, pulling with its own timeout if enabled."""
+        try:
+            inspect_proc = subprocess.run(  # noqa: S603
+                [docker_bin, "image", "inspect", image],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if inspect_proc.returncode == 0:
+                return True, f"Image '{image}' available locally."
+        except Exception as exc:
+            return False, f"Failed to inspect Docker image '{image}': {type(exc).__name__}: {exc}"
+
+        if not auto_pull:
+            return False, f"Sandbox image '{image}' is not cached locally and auto-pull is disabled."
+
+        try:
+            pull_proc = subprocess.run(  # noqa: S603
+                [docker_bin, "pull", image],
+                capture_output=True,
+                text=True,
+                timeout=max(10, pull_timeout_seconds),
+                check=False,
+            )
+            if pull_proc.returncode == 0:
+                return True, f"Pulled image '{image}'."
+            err = pull_proc.stderr.strip() or pull_proc.stdout.strip() or "unknown pull error"
+            return False, f"Failed to pull sandbox image '{image}': {err}"
+        except subprocess.TimeoutExpired:
+            return (
+                False,
+                f"Pulling sandbox image '{image}' timed out after {pull_timeout_seconds}s.",
+            )
+        except Exception as exc:
+            return False, f"Error pulling sandbox image '{image}': {type(exc).__name__}: {exc}"
 
     def execute(
         self, request: ExecutionRequest, *, project_path: Path | None = None
@@ -162,10 +212,29 @@ class DockerSandboxRunner:
                 )
 
             docker_bin = shutil.which("docker") or "docker"
+            image = adapter.image_override or settings.sandbox_docker_image
+            img_ok, img_msg = self.ensure_image(
+                docker_bin,
+                image,
+                pull_timeout_seconds=settings.sandbox_image_pull_timeout_seconds,
+                auto_pull=settings.sandbox_auto_pull_missing_images,
+            )
+            if not img_ok:
+                return ExecutionResult(
+                    project_id=request.project_id,
+                    executed=False,
+                    status=EvidenceStatus.BLOCKED,
+                    sandbox_backend="docker",
+                    error_message=img_msg,
+                )
+
+            container_name = f"codelens_sbx_{uuid.uuid4().hex[:12]}"
             cmd = [
                 docker_bin,
                 "run",
                 "--rm",
+                "--name",
+                container_name,
                 "--read-only",
                 "--cap-drop=ALL",
                 "--security-opt=no-new-privileges",
@@ -174,11 +243,15 @@ class DockerSandboxRunner:
                 "--pids-limit=64",
             ]
             if adapter.needs_tmpfs:
-                cmd.extend(["--tmpfs", "/tmp:rw,noexec,nosuid,size=64m"])  # noqa: S108
+                tmpfs_opts = (
+                    "/tmp:rw,exec,nosuid,nodev,size=64m"  # noqa: S108
+                    if adapter.tmpfs_exec
+                    else "/tmp:rw,noexec,nosuid,size=64m"  # noqa: S108
+                )
+                cmd.extend(["--tmpfs", tmpfs_opts])
             if request.network_disabled and settings.sandbox_network_disabled:
                 cmd.append("--network=none")
 
-            image = adapter.image_override or settings.sandbox_docker_image
             exec_args = [part.format(target=container_target) for part in adapter.build_cmd]
             cmd.extend(["-v", f"{host_mount}:/workspace:ro", "-w", "/workspace", image, *exec_args])
 
@@ -202,6 +275,12 @@ class DockerSandboxRunner:
                     sandbox_backend="docker",
                 )
             except subprocess.TimeoutExpired:
+                subprocess.run(  # noqa: S603
+                    [docker_bin, "rm", "-f", container_name],
+                    capture_output=True,
+                    timeout=5,
+                    check=False,
+                )
                 elapsed = round(time.perf_counter() - start, 4)
                 return ExecutionResult(
                     project_id=request.project_id,

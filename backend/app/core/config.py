@@ -72,6 +72,8 @@ class Settings(BaseSettings):
     sandbox_enabled: bool = True
     sandbox_docker_image: str = "python:3.12-slim"
     sandbox_timeout_seconds: int = 15
+    sandbox_image_pull_timeout_seconds: int = 180
+    sandbox_auto_pull_missing_images: bool = True
     sandbox_memory_limit: str = "256m"
     sandbox_cpu_limit: str = "0.5"
     sandbox_network_disabled: bool = True
