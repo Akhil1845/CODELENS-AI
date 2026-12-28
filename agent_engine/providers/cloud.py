@@ -7,6 +7,7 @@ from typing import Any
 import httpx
 
 from agent_engine.providers.base import LLMProviderAdapter, build_error_response
+from agent_engine.settings import get_agent_settings
 from backend.app.core.config import get_settings
 
 
@@ -18,7 +19,13 @@ def _classify_http_error(status_code: int, body: str) -> str:
 
 
 class OpenAICompatibleAdapter(LLMProviderAdapter):
-    """Adapter for OpenAI or OpenAI-compatible HTTP chat completions endpoints."""
+    """Adapter for OpenAI or OpenAI-compatible HTTP chat completions endpoints.
+
+    Subclasses for other compatible vendors override the ``_settings_*`` hooks and labels.
+    """
+
+    display_name = "OpenAI"
+    api_key_env = "OPENAI_API_KEY"
 
     def __init__(
         self,
@@ -35,7 +42,7 @@ class OpenAICompatibleAdapter(LLMProviderAdapter):
         raw = (
             self._api_key_override
             if self._api_key_override is not None
-            else get_settings().openai_api_key
+            else self._settings_api_key()
         )
         return raw.strip()
 
@@ -43,7 +50,7 @@ class OpenAICompatibleAdapter(LLMProviderAdapter):
         raw = (
             self._base_url_override
             if self._base_url_override is not None
-            else get_settings().openai_base_url
+            else self._settings_base_url()
         )
         return raw.strip().rstrip("/")
 
@@ -55,6 +62,15 @@ class OpenAICompatibleAdapter(LLMProviderAdapter):
     def default_model(self) -> str:
         if self._default_model_override is not None:
             return self._default_model_override
+        return self._settings_model()
+
+    def _settings_api_key(self) -> str:
+        return get_settings().openai_api_key
+
+    def _settings_base_url(self) -> str:
+        return get_settings().openai_base_url
+
+    def _settings_model(self) -> str:
         return get_settings().openai_model
 
     def is_configured(self) -> bool:
@@ -70,7 +86,7 @@ class OpenAICompatibleAdapter(LLMProviderAdapter):
             "note": (
                 "Credentials configured; live reachability not probed."
                 if configured
-                else "OPENAI_API_KEY is not configured."
+                else f"{self.api_key_env} is not configured."
             ),
         }
 
@@ -89,7 +105,7 @@ class OpenAICompatibleAdapter(LLMProviderAdapter):
             return build_error_response(
                 provider=self.provider_name,
                 model=target_model,
-                error="OPENAI_API_KEY is not configured.",
+                error=f"{self.api_key_env} is not configured.",
                 error_type="not_configured",
             )
         messages: list[dict[str, str]] = []
@@ -112,7 +128,7 @@ class OpenAICompatibleAdapter(LLMProviderAdapter):
                 return build_error_response(
                     provider=self.provider_name,
                     model=target_model,
-                    error=f"OpenAI HTTP {resp.status_code}: {body}",
+                    error=f"{self.display_name} HTTP {resp.status_code}: {body}",
                     error_type=_classify_http_error(resp.status_code, body),  # type: ignore[arg-type]
                     status_code=resp.status_code,
                 )
@@ -129,21 +145,21 @@ class OpenAICompatibleAdapter(LLMProviderAdapter):
             return build_error_response(
                 provider=self.provider_name,
                 model=target_model,
-                error=f"OpenAI request timed out after {timeout_seconds}s: {exc}",
+                error=f"{self.display_name} request timed out after {timeout_seconds}s: {exc}",
                 error_type="timeout",
             )
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             return build_error_response(
                 provider=self.provider_name,
                 model=target_model,
-                error=f"OpenAI returned an invalid response payload: {exc}",
+                error=f"{self.display_name} returned an invalid response payload: {exc}",
                 error_type="invalid_response",
             )
         except Exception as exc:
             return build_error_response(
                 provider=self.provider_name,
                 model=target_model,
-                error=f"OpenAI request failed: {type(exc).__name__}: {exc}",
+                error=f"{self.display_name} request failed: {type(exc).__name__}: {exc}",
                 error_type="unreachable",
             )
 
@@ -397,3 +413,43 @@ class GeminiAdapter(LLMProviderAdapter):
                 error=f"Gemini request failed: {type(exc).__name__}: {exc}",
                 error_type="unreachable",
             )
+
+
+class GroqAdapter(OpenAICompatibleAdapter):
+    """Groq exposes an OpenAI-compatible chat completions API."""
+
+    display_name = "Groq"
+    api_key_env = "GROQ_API_KEY"
+
+    @property
+    def provider_name(self) -> str:
+        return "groq"
+
+    def _settings_api_key(self) -> str:
+        return get_agent_settings().groq_api_key
+
+    def _settings_base_url(self) -> str:
+        return get_agent_settings().groq_base_url
+
+    def _settings_model(self) -> str:
+        return get_agent_settings().groq_model
+
+
+class HuggingFaceAdapter(OpenAICompatibleAdapter):
+    """Hugging Face Inference Providers router (OpenAI-compatible chat completions)."""
+
+    display_name = "Hugging Face"
+    api_key_env = "HUGGINGFACE_API_KEY"
+
+    @property
+    def provider_name(self) -> str:
+        return "huggingface"
+
+    def _settings_api_key(self) -> str:
+        return get_agent_settings().huggingface_api_key
+
+    def _settings_base_url(self) -> str:
+        return get_agent_settings().huggingface_base_url
+
+    def _settings_model(self) -> str:
+        return get_agent_settings().huggingface_model

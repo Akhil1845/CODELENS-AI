@@ -7,7 +7,13 @@ from typing import Any
 import httpx
 import pytest
 
-from agent_engine.providers.cloud import AnthropicAdapter, GeminiAdapter, OpenAICompatibleAdapter
+from agent_engine.providers.cloud import (
+    AnthropicAdapter,
+    GeminiAdapter,
+    GroqAdapter,
+    HuggingFaceAdapter,
+    OpenAICompatibleAdapter,
+)
 from agent_engine.providers.ollama import OllamaProviderAdapter
 
 
@@ -138,3 +144,42 @@ async def test_openai_anthropic_gemini_success_and_error_classification(
     assert err_g["available"] is False
     assert err_g["error_type"] == "invalid_response"
     assert "dummy-gem" not in err_g["error"]
+
+
+@pytest.mark.parametrize(
+    ("adapter_cls", "provider", "label", "env_name"),
+    [
+        (GroqAdapter, "groq", "Groq", "GROQ_API_KEY"),
+        (HuggingFaceAdapter, "huggingface", "Hugging Face", "HUGGINGFACE_API_KEY"),
+    ],
+)
+async def test_openai_compatible_vendor_adapters(
+    monkeypatch: pytest.MonkeyPatch,
+    adapter_cls: type[OpenAICompatibleAdapter],
+    provider: str,
+    label: str,
+    env_name: str,
+) -> None:
+    missing = adapter_cls(api_key="", default_model="m")
+    assert missing.provider_name == provider
+    not_configured = await missing.generate("hi")
+    assert not_configured["available"] is False
+    assert not_configured["error_type"] == "not_configured"
+    assert env_name in not_configured["error"]
+
+    adapter = adapter_cls(api_key="dummy-vendor-key", base_url="https://example.test/v1/")
+    _patch_async_client(
+        monkeypatch,
+        _MockResponse(200, {"choices": [{"message": {"content": f"{provider}-ok"}}]}),
+    )
+    ok = await adapter.generate("hi", model="vendor-model")
+    assert ok["available"] is True
+    assert ok["provider"] == provider
+    assert ok["model"] == "vendor-model"
+    assert ok["text"] == f"{provider}-ok"
+
+    _patch_async_client(monkeypatch, _MockResponse(404, text="model_not_found"))
+    err = await adapter.generate("hi", model="vendor-model")
+    assert err["error_type"] == "model_unavailable"
+    assert err["error"].startswith(f"{label} HTTP 404")
+    assert "dummy-vendor-key" not in err["error"]
