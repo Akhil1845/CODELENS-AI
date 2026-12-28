@@ -29,7 +29,9 @@ class ProjectAnalysisAgent(IntelligenceSubsetAgent):
         path = Path(agent_input.project_path or "")
         if not agent_input.project_path or not path.exists():
             return missing_workspace_output(self.descriptor.agent_id, agent_input)
-        report = await run_blocking(self.toolbox.intelligence.analyze_project, agent_input.project_id, path)
+        report = await run_blocking(
+            self.toolbox.intelligence.analyze_project, agent_input.project_id, path
+        )
         return AgentOutput(
             agent_id=self.descriptor.agent_id,
             status=AgentStatus.COMPLETED,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_engine.agents.base_specialist import missing_workspace_output
+from agent_engine.agents.base_specialist import missing_workspace_output, run_blocking
 from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolbox
 from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
 from shared.enums import AgentStatus, EvidenceStatus
@@ -35,9 +35,14 @@ class TestingAgent(BaseAgent):
         raw_target = agent_input.parameters.get("target_file")
         target_file = str(raw_target) if raw_target else None
 
-        run_report = self.toolbox.security_qa.run_tests(agent_input.project_id, path)
-        drafts = self.toolbox.security_qa.generate_test_drafts(
-            agent_input.project_id, path, target_file=target_file
+        run_report = await run_blocking(
+            self.toolbox.security_qa.run_tests, agent_input.project_id, path
+        )
+        drafts = await run_blocking(
+            self.toolbox.security_qa.generate_test_drafts,
+            agent_input.project_id,
+            path,
+            target_file=target_file,
         )
         draft_list = drafts.get("drafts")
         draft_count = len(draft_list) if isinstance(draft_list, list) else 0

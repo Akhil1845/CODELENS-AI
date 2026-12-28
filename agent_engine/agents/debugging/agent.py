@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from agent_engine.agents.base_specialist import upstream_error_message, upstream_output
+from agent_engine.agents.base_specialist import (
+    run_blocking,
+    upstream_error_message,
+    upstream_output,
+)
 from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolbox
 from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
 from shared.enums import AgentStatus
@@ -27,7 +31,7 @@ class DebuggingAgent(BaseAgent):
     async def run(self, agent_input: AgentInput) -> AgentOutput:
         traceback_text = str(agent_input.parameters.get("traceback_text") or "")
         if traceback_text.strip():
-            parsed = self.toolbox.code_engine.analyze_traceback(traceback_text)
+            parsed = await run_blocking(self.toolbox.code_engine.analyze_traceback, traceback_text)
             return AgentOutput(
                 agent_id=self.descriptor.agent_id,
                 status=AgentStatus.COMPLETED,

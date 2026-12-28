@@ -32,13 +32,13 @@ class RagDiscoveryAgent(IntelligenceSubsetAgent):
             return missing_workspace_output(self.descriptor.agent_id, agent_input)
 
         report = await run_blocking(self.resolve_intelligence, agent_input)
-        summary = await run_blocking(self.toolbox.knowledge.ingest_project, agent_input.project_id, path)
+        summary = await run_blocking(
+            self.toolbox.knowledge.ingest_project, agent_input.project_id, path
+        )
 
         if summary.errors:
             status = (
-                AgentStatus.PARTIALLY_COMPLETED
-                if summary.indexed_files > 0
-                else AgentStatus.FAILED
+                AgentStatus.PARTIALLY_COMPLETED if summary.indexed_files > 0 else AgentStatus.FAILED
             )
         else:
             status = AgentStatus.COMPLETED

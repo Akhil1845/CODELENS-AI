@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_engine.agents.base_specialist import missing_workspace_output
+from agent_engine.agents.base_specialist import missing_workspace_output, run_blocking
 from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolbox
 from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
 from shared.enums import AgentStatus
@@ -37,8 +37,12 @@ class DevOpsAgent(BaseAgent):
             or agent_input.parameters.get("target_platform")
             or "docker"
         )
-        repo_info = self.toolbox.devops.inspect_repository(agent_input.project_id, path)
-        plan = self.toolbox.devops.prepare_deployment_plan(agent_input.project_id, deploy_target)
+        repo_info = await run_blocking(
+            self.toolbox.devops.inspect_repository, agent_input.project_id, path
+        )
+        plan = await run_blocking(
+            self.toolbox.devops.prepare_deployment_plan, agent_input.project_id, deploy_target
+        )
         return AgentOutput(
             agent_id=self.descriptor.agent_id,
             status=AgentStatus.COMPLETED,

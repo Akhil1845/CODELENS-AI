@@ -28,12 +28,7 @@ class TechnologyDetectionAgent(IntelligenceSubsetAgent):
         if not self.has_cached_or_workspace(agent_input):
             return missing_workspace_output(self.descriptor.agent_id, agent_input)
         report = await run_blocking(self.resolve_intelligence, agent_input)
-        matches = (
-            report.languages
-            + report.frameworks
-            + report.databases
-            + report.infrastructure
-        )
+        matches = report.languages + report.frameworks + report.databases + report.infrastructure
         return AgentOutput(
             agent_id=self.descriptor.agent_id,
             status=AgentStatus.COMPLETED,

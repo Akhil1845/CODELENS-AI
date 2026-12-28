@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from agent_engine.agents.base_specialist import extract_llm_options, upstream_error_message
+from agent_engine.agents.base_specialist import (
+    extract_llm_options,
+    run_blocking,
+    upstream_error_message,
+)
 from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolbox
 from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
 from shared.enums import AgentStatus
@@ -28,12 +32,15 @@ class DocumentationAgent(BaseAgent):
     async def run(self, agent_input: AgentInput) -> AgentOutput:
         intel = agent_input.context.get("intelligence_report") or {}
         rag_err = upstream_error_message(agent_input, "rag_discovery")
-        retrieval = self.toolbox.knowledge.retrieve_context(
+        retrieval = await run_blocking(
+            self.toolbox.knowledge.retrieve_context,
             agent_input.project_id,
             "architecture entry points configuration API routes",
             top_k=4,
         )
-        base_summary = str(intel.get("architecture_summary") or "No intelligence summary available.")
+        base_summary = str(
+            intel.get("architecture_summary") or "No intelligence summary available."
+        )
         safe_context = wrap_untrusted_content(
             f"project:{agent_input.project_id}",
             f"{base_summary}\nCitations: {[c.file_path for c in retrieval.citations]}",

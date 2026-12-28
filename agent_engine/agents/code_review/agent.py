@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from agent_engine.agents.base_specialist import upstream_error_message, upstream_output
+from agent_engine.agents.base_specialist import (
+    run_blocking,
+    upstream_error_message,
+    upstream_output,
+)
 from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolbox
 from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
 from shared.enums import AgentStatus
@@ -35,7 +39,8 @@ class CodeReviewAgent(BaseAgent):
             for f in code_out.get("findings", [])
             if isinstance(f, dict) and f.get("category") in {"code_review", "code_quality"}
         ]
-        retrieval = self.toolbox.knowledge.retrieve_context(
+        retrieval = await run_blocking(
+            self.toolbox.knowledge.retrieve_context,
             agent_input.project_id,
             agent_input.instruction or "main application entry point and error handling",
             top_k=3,
