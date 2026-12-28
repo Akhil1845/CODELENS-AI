@@ -890,3 +890,30 @@ export async function generateArtifact(input: {
     content: typeof data.content === 'string' ? data.content : '',
   };
 }
+
+export interface GeneratedProjectResponse {
+  project_name: string;
+  slug: string;
+  stack: string;
+  include_database: boolean;
+  entry_command: string;
+  files: Array<{ path: string; language: string; content: string }>;
+  verified: boolean;
+  verification_status: string;
+  verification_exit_code?: number | null;
+  verification_stdout: string;
+  verification_stderr: string;
+  verification_error?: string | null;
+}
+
+export async function generateProject(input: {
+  project_name: string;
+  description: string;
+  stack?: 'auto' | 'python-fastapi' | 'node-express';
+  verify_in_sandbox?: boolean;
+}): Promise<GeneratedProjectResponse> {
+  return requestJson<GeneratedProjectResponse>('/generator/project', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
