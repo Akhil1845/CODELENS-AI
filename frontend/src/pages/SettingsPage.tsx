@@ -273,6 +273,20 @@ export function SettingsPage() {
               </table>
             </div>
           </section>
+
+          {/* IDE Integration */}
+          <section className="flex flex-col gap-sm">
+            <h2 className="font-title text-title-md text-on-surface">IDE Integration (VS Code)</h2>
+            <div className="border border-border rounded bg-surface p-md flex flex-col gap-xs">
+              <p className="font-body text-body-sm text-on-surface">
+                Connect the CodeLens AI VS Code extension (<code className="font-mono">vscode-extension/</code>) to{' '}
+                <code className="font-mono">codelens.apiBaseUrl</code> for inline security diagnostics, code explanations, and approval-gated patch application.
+              </p>
+              <p className="font-mono text-mono-sm text-on-surface-muted">
+                Commands: CodeLens AI: Sign In · Select Project · Analyze Project · Scan Security · Explain Selected Code · Propose &amp; Apply Fix
+              </p>
+            </div>
+          </section>
         </>
       )}
     </>

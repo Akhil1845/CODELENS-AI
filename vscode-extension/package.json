@@ -1,0 +1,80 @@
+{
+  "name": "codelens-ai-vscode",
+  "displayName": "CodeLens AI",
+  "description": "Evidence-backed project intelligence, security diagnostics, code explanation, and approval-gated patch workflows in VS Code.",
+  "version": "0.1.0",
+  "publisher": "codelens-ai",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other",
+    "Linters",
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "codelens.signIn",
+        "title": "CodeLens AI: Sign In"
+      },
+      {
+        "command": "codelens.signOut",
+        "title": "CodeLens AI: Sign Out"
+      },
+      {
+        "command": "codelens.selectProject",
+        "title": "CodeLens AI: Select Project"
+      },
+      {
+        "command": "codelens.analyzeProject",
+        "title": "CodeLens AI: Analyze Project"
+      },
+      {
+        "command": "codelens.scanSecurity",
+        "title": "CodeLens AI: Scan Security & Highlight Issues"
+      },
+      {
+        "command": "codelens.explainSelection",
+        "title": "CodeLens AI: Explain Selected Code"
+      },
+      {
+        "command": "codelens.proposeFix",
+        "title": "CodeLens AI: Propose & Apply Fix (Approval-Gated)"
+      },
+      {
+        "command": "codelens.runWorkflow",
+        "title": "CodeLens AI: Run AI Agent Workflow"
+      }
+    ],
+    "configuration": {
+      "title": "CodeLens AI",
+      "properties": {
+        "codelens.apiBaseUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8000/api/v1",
+          "description": "Base URL for the CodeLens AI FastAPI v1 backend."
+        },
+        "codelens.projectId": {
+          "type": "string",
+          "default": "",
+          "description": "Default CodeLens AI project ID linked to this workspace."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "compile": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/tests/client.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.1",
+    "@types/vscode": "^1.90.0",
+    "typescript": "^5.6.3"
+  }
+}
