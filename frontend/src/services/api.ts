@@ -1,6 +1,8 @@
 import axios from "axios";
 import type {
   AgentDescriptor,
+  AgentExecutionEvent,
+  AgentRunRequest,
   AgentRunResponse,
   ChatAskResponse,
   CodeAnalysisReport,
@@ -146,12 +148,57 @@ export const codelensApi = {
     return data;
   },
 
-  runAgents: async (payload: {
-    project_id: string;
-    instruction: string;
-    agents?: string[];
-  }): Promise<AgentRunResponse> => {
+  runAgents: async (payload: AgentRunRequest): Promise<AgentRunResponse> => {
     const { data } = await apiClient.post<AgentRunResponse>("/agents/run", payload);
+    return data;
+  },
+
+  streamAgents: async (
+    payload: AgentRunRequest,
+    onEvent: (event: AgentExecutionEvent) => void
+  ): Promise<AgentRunResponse> => {
+    const token = localStorage.getItem("codelens_token");
+    const response = await fetch(`${baseURL}/agents/run/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok || !response.body) {
+      throw new Error(`Agent run failed with HTTP ${response.status}`);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let result: AgentRunResponse | null = null;
+    for (;;) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
+      const { messages, rest } = parseSseMessages(buffer);
+      buffer = rest;
+      for (const message of messages) {
+        if (message.event === "progress") onEvent(message.data as AgentExecutionEvent);
+        else if (message.event === "result") result = message.data as AgentRunResponse;
+        else if (message.event === "error") {
+          throw new Error(String((message.data as { detail?: string }).detail ?? "Agent run failed"));
+        }
+      }
+      if (done) break;
+    }
+    if (!result) throw new Error("Agent run stream ended without a result.");
+    return result;
+  },
+
+  resolveAgentApproval: async (
+    threadId: string,
+    payload: { approved: boolean; actor?: string; reason?: string }
+  ): Promise<AgentRunResponse> => {
+    const { data } = await apiClient.post<AgentRunResponse>(
+      `/agents/approvals/${encodeURIComponent(threadId)}`,
+      payload
+    );
     return data;
   },
 
@@ -174,3 +221,24 @@ export const codelensApi = {
     return data;
   },
 };
+
+export interface SseMessage {
+  event: string;
+  data: unknown;
+}
+
+export function parseSseMessages(buffer: string): { messages: SseMessage[]; rest: string } {
+  const blocks = buffer.split("\n\n");
+  const rest = blocks.pop() ?? "";
+  const messages: SseMessage[] = [];
+  for (const block of blocks) {
+    let event = "message";
+    const dataLines: string[] = [];
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event: ")) event = line.slice(7).trim();
+      else if (line.startsWith("data: ")) dataLines.push(line.slice(6));
+    }
+    if (dataLines.length > 0) messages.push({ event, data: JSON.parse(dataLines.join("\n")) });
+  }
+  return { messages, rest };
+}
