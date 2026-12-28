@@ -72,3 +72,28 @@ def test_parse_file_blocks_handles_text_without_blocks() -> None:
 
     assert parse_file_blocks("no code here") == []
     assert parse_file_blocks("```python\nprint(1)\n```") == []
+
+
+def test_parse_pytest_report_counts_and_failures() -> None:
+    from agent_engine.tools.test_report import parse_pytest_report
+
+    report = (
+        "tests/test_a.py ..F\n"
+        "FAILED tests/test_a.py::test_div - ZeroDivisionError: division by zero\n"
+        "ERROR tests/test_b.py::test_db\n"
+        "==== 1 failed, 2 passed, 1 error, 3 skipped in 0.42s ====\n"
+    )
+    parsed = parse_pytest_report(report)
+    assert parsed["recognized"] is True
+    assert (parsed["passed"], parsed["failed"], parsed["errors"], parsed["skipped"]) == (2, 1, 1, 3)
+    assert parsed["duration_seconds"] == 0.42
+    assert parsed["failures"][0] == {
+        "kind": "failed",
+        "test": "tests/test_a.py::test_div",
+        "reason": "ZeroDivisionError: division by zero",
+    }
+    assert parsed["failures"][1]["reason"] is None
+
+    unknown = parse_pytest_report("random log text")
+    assert unknown["recognized"] is False
+    assert unknown["passed"] == 0 and unknown["failures"] == []

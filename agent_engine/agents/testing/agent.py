@@ -6,6 +6,7 @@ from pathlib import Path
 
 from agent_engine.agents.base_specialist import missing_workspace_output, run_blocking
 from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolbox
+from agent_engine.tools.test_report import parse_pytest_report
 from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
 from shared.enums import AgentStatus, EvidenceStatus
 
@@ -44,6 +45,12 @@ class TestingAgent(BaseAgent):
             path,
             target_file=target_file,
         )
+        supplied_report = agent_input.parameters.get("test_report")
+        report_analysis = (
+            parse_pytest_report(supplied_report)
+            if isinstance(supplied_report, str) and supplied_report.strip()
+            else None
+        )
         draft_list = drafts.get("drafts")
         draft_count = len(draft_list) if isinstance(draft_list, list) else 0
 
@@ -54,6 +61,8 @@ class TestingAgent(BaseAgent):
         else:
             status = AgentStatus.COMPLETED
             errors = []
+        if report_analysis is not None and not report_analysis["recognized"]:
+            errors.append("Supplied test_report has no recognizable pytest summary line.")
 
         return AgentOutput(
             agent_id=self.descriptor.agent_id,
@@ -64,9 +73,16 @@ class TestingAgent(BaseAgent):
                 f"Test runner status={run_report.status.value}, executed={run_report.executed}, "
                 f"passed={run_report.passed}, failed={run_report.failed}. "
                 f"Draft templates generated: {draft_count}."
+                + (
+                    f" Supplied report: passed={report_analysis['passed']}, "
+                    f"failed={report_analysis['failed']}, errors={report_analysis['errors']}."
+                    if report_analysis and report_analysis["recognized"]
+                    else ""
+                )
             ),
             artifacts={
                 "test_run": run_report.model_dump(mode="json"),
                 "test_drafts": drafts,
+                **({"supplied_report_analysis": report_analysis} if report_analysis else {}),
             },
         )

@@ -238,9 +238,7 @@ async def test_security_testing_and_devops_agents_report_real_status(tmp_path: P
 
     toolbox = SharedAgentToolbox(security_qa=sec_mock, devops=devops_mock)
 
-    sec_out = await SecurityAgent(toolbox=toolbox).execute(
-        _make_input(project_path=str(tmp_path))
-    )
+    sec_out = await SecurityAgent(toolbox=toolbox).execute(_make_input(project_path=str(tmp_path)))
     assert sec_out.status == AgentStatus.BLOCKED
     assert sec_out.errors
     assert sec_out.metadata["scanners_unavailable"] == {"bandit": "not installed"}
@@ -553,3 +551,31 @@ async def test_debugging_maps_traceback_frames_to_project_source(tmp_path: Path)
     assert out.artifacts["innermost_project_frame"]["line"] == 2
     assert "return a / b" in frames[-1]["context"]
     assert "pkg/calc.py:2" in out.summary
+
+
+async def test_testing_agent_interprets_supplied_pytest_report(tmp_path: Path) -> None:
+    from shared.schemas import TestRunReport
+
+    qa = MagicMock()
+    qa.run_tests.return_value = TestRunReport(
+        project_id="proj_spec_1",
+        runner="pytest",
+        executed=True,
+        status=EvidenceStatus.RUNTIME_VERIFIED,
+    )
+    qa.generate_test_drafts.return_value = {"drafts": []}
+    out = await QaTestingAgent(toolbox=SharedAgentToolbox(security_qa=qa)).execute(
+        _make_input(
+            project_path=str(tmp_path),
+            parameters={"test_report": "FAILED t.py::test_x - boom\n== 1 failed in 0.1s ==\n"},
+        )
+    )
+    analysis = out.artifacts["supplied_report_analysis"]
+    assert analysis["failed"] == 1
+    assert analysis["failures"][0]["test"] == "t.py::test_x"
+    assert "Supplied report: passed=0, failed=1" in out.summary
+
+    garbage = await QaTestingAgent(toolbox=SharedAgentToolbox(security_qa=qa)).execute(
+        _make_input(project_path=str(tmp_path), parameters={"test_report": "no summary"})
+    )
+    assert "no recognizable pytest summary" in garbage.errors[0]
