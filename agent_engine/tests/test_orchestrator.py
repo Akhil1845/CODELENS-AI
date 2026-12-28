@@ -126,7 +126,7 @@ class _FakeProviderAdapter(LLMProviderAdapter):
 def test_agent_registry_and_topological_plan() -> None:
     registry = register_default_agents(AgentRegistry())
     descriptors = registry.list_descriptors()
-    assert len(descriptors) == 14
+    assert len(descriptors) == 15
 
     plan = registry.resolve_execution_plan(["documentation", "code_review"])
     assert plan.index("project_analysis") < plan.index("rag_discovery")

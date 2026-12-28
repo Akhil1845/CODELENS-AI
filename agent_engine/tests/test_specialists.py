@@ -1,4 +1,4 @@
-"""Focused unit tests covering all 14 specialist agents and named workflows."""
+"""Focused unit tests covering all 15 specialist agents and named workflows."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import pytest
 
 from agent_engine.agents.agent_discovery.agent import AgentDiscoveryAgent
 from agent_engine.agents.code_analysis.agent import CodeAnalysisAgent
+from agent_engine.agents.code_generation.agent import CodeGenerationAgent
 from agent_engine.agents.code_review.agent import CodeReviewAgent
 from agent_engine.agents.debugging.agent import DebuggingAgent
 from agent_engine.agents.devops.agent import DevOpsAgent
@@ -440,3 +441,86 @@ async def test_blocking_domain_call_does_not_defeat_orchestrator_timeout(tmp_pat
     assert output["status"] == AgentStatus.FAILED.value
     assert output["metadata"]["timed_out"] is True
     assert elapsed < 1.2
+
+
+async def test_code_generation_proposes_diffs_without_writing(tmp_path: Path) -> None:
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    llm_text = "```python path=calc.py\ndef add(a, b):\n    return a + b\n```\nFix operator.\n"
+    provider = _RecordingProvider(
+        response={"available": True, "provider": "ollama", "model": "m", "text": llm_text}
+    )
+    knowledge_mock = MagicMock()
+    knowledge_mock.retrieve_context.return_value = RetrievalResponse(
+        project_id="proj_spec_1", query="q"
+    )
+    toolbox = SharedAgentToolbox(
+        knowledge=knowledge_mock,
+        model_router=ModelRouter(adapters=[provider], default_provider="ollama"),
+    )
+    ctx = {
+        "agent_outputs": {
+            "debugging": {
+                "status": "completed",
+                "summary": "add() subtracts",
+                "findings": [{"title": "Wrong operator", "description": "uses -"}],
+            }
+        }
+    }
+    out = await CodeGenerationAgent(toolbox=toolbox).execute(
+        _make_input(
+            project_path=str(tmp_path),
+            instruction="Fix add()",
+            context=ctx,
+            parameters={"target_files": ["calc.py", "../etc/passwd"]},
+        )
+    )
+    assert out.status == AgentStatus.PARTIALLY_COMPLETED
+    assert any("../etc/passwd" in e for e in out.errors)
+    change = out.artifacts["proposed_changes"][0]
+    assert change["file_path"] == "calc.py"
+    assert "+    return a + b" in change["diff"]
+    assert change["applied"] is False
+    assert out.metadata["requires_approval"] is True
+    assert "Wrong operator" in provider.calls[0]["prompt"]
+    assert "return a - b" in provider.calls[0]["prompt"]
+    assert (tmp_path / "calc.py").read_text(encoding="utf-8").endswith("a - b\n")
+
+
+async def test_code_generation_blocks_without_llm_and_fails_without_blocks(
+    tmp_path: Path,
+) -> None:
+    knowledge_mock = MagicMock()
+    knowledge_mock.retrieve_context.side_effect = RuntimeError("index missing")
+    failing = _RecordingProvider(
+        response=build_error_response(
+            provider="ollama", model="m", error="down", error_type="unreachable"
+        )
+    )
+    blocked = await CodeGenerationAgent(
+        toolbox=SharedAgentToolbox(
+            knowledge=knowledge_mock,
+            model_router=ModelRouter(adapters=[failing], default_provider="ollama"),
+        )
+    ).execute(_make_input(project_path=str(tmp_path), instruction="Add a helper"))
+    assert blocked.status == AgentStatus.BLOCKED
+    assert blocked.artifacts == {}
+    assert "down" in blocked.errors[-1]
+
+    no_blocks = await CodeGenerationAgent(
+        toolbox=SharedAgentToolbox(
+            knowledge=knowledge_mock,
+            model_router=ModelRouter(adapters=[_RecordingProvider()], default_provider="ollama"),
+        )
+    ).execute(_make_input(project_path=str(tmp_path), instruction="Add a helper"))
+    assert no_blocks.status == AgentStatus.FAILED
+    assert no_blocks.artifacts["proposed_changes"] == []
+    assert no_blocks.artifacts["raw_response"] == "synthesized-output"
+    assert "index missing" in no_blocks.metadata["warnings"][0]
+
+    missing = await CodeGenerationAgent().execute(_make_input(instruction="x"))
+    assert missing.status == AgentStatus.BLOCKED
+
+
+def test_bug_fix_workflow_orders_code_generation_after_review() -> None:
+    plan = resolve_workflow_agents("bug_fix")
+    assert plan.index("code_generation") > plan.index("code_review") > plan.index("debugging")

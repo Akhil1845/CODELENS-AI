@@ -39,6 +39,6 @@ def test_agent_registry_endpoint_populated_on_startup() -> None:
         resp = client.get("/api/v1/agents/registry")
         assert resp.status_code == 200
         agents = resp.json()
-        assert len(agents) == 14
+        assert len(agents) == 15
         ids = {a["agent_id"] for a in agents}
         assert {"project_analysis", "rag_discovery", "code_analysis", "security", "devops"}.issubset(ids)
