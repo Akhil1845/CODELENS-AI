@@ -52,3 +52,15 @@ def get_scanner_availability(
     """Return availability and install guidance for external security scanners."""
     _ = current_user
     return get_security_qa_service().get_scanner_status()
+
+
+@router.post("/accessibility", response_model=dict)
+def run_accessibility_scan(
+    payload: ProjectScopedRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Run WCAG 2.1 static accessibility checks on the project workspace."""
+    project = get_accessible_project(db, payload.project_id, current_user)
+    workspace = resolve_project_workspace(project)
+    return get_security_qa_service().scan_accessibility(project.id, workspace)

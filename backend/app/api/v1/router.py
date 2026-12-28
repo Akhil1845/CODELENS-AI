@@ -9,8 +9,10 @@ from backend.app.api.v1.endpoints import (
     auth,
     chat,
     code,
+    collaboration,
     debugging,
     deployment,
+    flags,
     generator,
     github,
     health,
@@ -21,6 +23,7 @@ from backend.app.api.v1.endpoints import (
     organizations,
     projects,
     quotas,
+    releases,
     reports,
     security,
     testing,
@@ -52,3 +55,6 @@ api_v1_router.include_router(vault.router)
 api_v1_router.include_router(approvals.router)
 api_v1_router.include_router(audit.router)
 api_v1_router.include_router(quotas.router)
+api_v1_router.include_router(flags.router)
+api_v1_router.include_router(releases.router)
+api_v1_router.include_router(collaboration.router)

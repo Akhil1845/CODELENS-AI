@@ -7,6 +7,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
+from security_qa.accessibility.scanner import scan_accessibility
 from security_qa.dependencies.sbom import generate_project_sbom
 from security_qa.dependencies.scanner import run_trivy_dependency_scan
 from security_qa.licenses.scanner import check_project_license
@@ -83,6 +84,23 @@ class SecurityQAService:
     def generate_sbom(self, project_id: str, project_path: Path | str) -> dict[str, object]:
         pid = validate_project_id(project_id)
         return generate_project_sbom(pid, Path(project_path).resolve())
+
+    def scan_accessibility(self, project_id: str, project_path: Path | str) -> dict[str, object]:
+        """Run deterministic WCAG 2.1 static accessibility checks across HTML/JSX/TSX."""
+        pid = validate_project_id(project_id)
+        root = Path(project_path).resolve()
+        findings = scan_accessibility(pid, root)
+        return {
+            "project_id": pid,
+            "standard": "WCAG 2.1 A/AA",
+            "findings_count": len(findings),
+            "findings": [f.model_dump(mode="json") for f in findings],
+            "status": (
+                EvidenceStatus.SOURCE_CONFIRMED.value
+                if root.exists()
+                else EvidenceStatus.NOT_DETECTED.value
+            ),
+        }
 
     def get_scanner_status(self) -> dict[str, object]:
         """Detect availability of external SAST/CVE scanners and provide install guidance."""

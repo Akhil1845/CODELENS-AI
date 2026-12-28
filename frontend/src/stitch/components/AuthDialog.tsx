@@ -205,6 +205,9 @@ export function AuthDialog() {
 
   const handleTabChange = (mode: AuthTabMode) => {
     clearErrors();
+    setSigninPassword('');
+    setCreatePassword('');
+    setCreateConfirmPassword('');
     setAuthTab(mode);
   };
 

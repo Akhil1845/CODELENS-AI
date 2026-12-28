@@ -936,3 +936,45 @@ export async function downloadGeneratedProjectZip(input: {
   }
   return res.blob();
 }
+
+export interface FeatureFlagItem {
+  id: string;
+  key: string;
+  description: string;
+  environment: string;
+  enabled: boolean;
+  rollout_percentage: number;
+  project_id: string | null;
+}
+
+export async function fetchFeatureFlags(projectId?: string): Promise<FeatureFlagItem[]> {
+  const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+  return requestJson<FeatureFlagItem[]>(`/flags${qs}`);
+}
+
+export async function createFeatureFlag(input: {
+  key: string;
+  description?: string;
+  environment?: 'development' | 'staging' | 'production';
+  enabled?: boolean;
+  rollout_percentage?: number;
+  project_id?: string;
+}): Promise<FeatureFlagItem> {
+  return requestJson<FeatureFlagItem>('/flags', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function toggleFeatureFlag(flagId: string, enabled: boolean): Promise<FeatureFlagItem> {
+  return requestJson<FeatureFlagItem>(`/flags/${encodeURIComponent(flagId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export async function deleteFeatureFlag(flagId: string): Promise<void> {
+  await requestJson<unknown>(`/flags/${encodeURIComponent(flagId)}`, {
+    method: 'DELETE',
+  });
+}

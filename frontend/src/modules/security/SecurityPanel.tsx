@@ -16,8 +16,18 @@ export function SecurityPanel({ projectId }: { projectId: string }) {
   const sbomMutation = useMutation({
     mutationFn: () => codelensApi.generateSbom(projectId),
   });
+  const wcagMutation = useMutation({
+    mutationFn: () => codelensApi.scanAccessibility(projectId),
+  });
 
   const report = mutation.data;
+  const wcag = wcagMutation.data as
+    | {
+        standard: string;
+        findings_count: number;
+        findings: Array<{ id: string; title: string; severity: string; description: string }>;
+      }
+    | undefined;
   const sbom = sbomMutation.data as
     | {
         bomFormat: string;
@@ -40,6 +50,14 @@ export function SecurityPanel({ projectId }: { projectId: string }) {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => wcagMutation.mutate()}
+            disabled={wcagMutation.isPending}
+            className="h-8 px-3 rounded border border-border-strong bg-surface hover:bg-surface-elevated disabled:opacity-50 font-label text-label-sm text-on-surface"
+          >
+            {wcagMutation.isPending ? "Checking WCAG..." : "WCAG Scan"}
+          </button>
           <button
             type="button"
             onClick={() => sbomMutation.mutate()}
@@ -85,6 +103,33 @@ export function SecurityPanel({ projectId }: { projectId: string }) {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {wcag && (
+        <div className="space-y-2 pt-3 border-t border-border text-xs">
+          <div className="flex items-center justify-between">
+            <h4 className="font-title text-title-md text-on-surface">
+              Accessibility ({wcag.standard})
+            </h4>
+            <span className="font-mono text-mono-sm text-on-surface-muted">
+              {wcag.findings_count} findings
+            </span>
+          </div>
+          {wcag.findings.length === 0 ? (
+            <p className="font-body text-body-sm text-on-surface-muted">
+              No static WCAG 2.1 issues detected in HTML/JSX/TSX files.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {wcag.findings.map((f) => (
+                <div key={f.id} className="rounded border border-border bg-canvas p-2.5">
+                  <div className="font-label text-label-sm text-on-surface">{f.title}</div>
+                  <p className="font-body text-body-sm text-on-surface-muted mt-0.5">{f.description}</p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

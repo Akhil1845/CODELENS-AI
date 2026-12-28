@@ -2,9 +2,14 @@ import { useEffect, useState } from 'react';
 import { useApp } from '@/stitch/context/AppContext';
 import {
   API_BASE_URL,
+  createFeatureFlag,
+  deleteFeatureFlag,
   downloadAuditExport,
   fetchAuditLogs,
+  fetchFeatureFlags,
   fetchMyQuotas,
+  toggleFeatureFlag,
+  type FeatureFlagItem,
 } from '@/stitch/services/api';
 import { AuditLogItem, QuotaItem } from '@/stitch/types';
 import { StatusIndicator } from '@/stitch/components/StatusIndicator';
@@ -23,16 +28,21 @@ export function SettingsPage() {
 
   const [quotas, setQuotas] = useState<QuotaItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [flags, setFlags] = useState<FeatureFlagItem[]>([]);
+  const [flagKey, setFlagKey] = useState('');
+  const [flagEnv, setFlagEnv] = useState<'development' | 'staging' | 'production'>('development');
   const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     if (!user) {
       setQuotas([]);
       setAuditLogs([]);
+      setFlags([]);
       return;
     }
     void fetchMyQuotas().then(setQuotas).catch(() => setQuotas([]));
     void fetchAuditLogs().then(setAuditLogs).catch(() => setAuditLogs([]));
+    void fetchFeatureFlags().then(setFlags).catch(() => setFlags([]));
   }, [user]);
 
   useEffect(() => {
@@ -265,6 +275,102 @@ export function SettingsPage() {
                         </td>
                         <td className="px-md text-on-surface-muted text-right whitespace-nowrap">
                           {log.createdAt ? new Date(log.createdAt).toLocaleString() : '—'}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* Feature Flags */}
+          <section className="flex flex-col gap-sm">
+            <div className="flex flex-wrap items-center justify-between gap-sm">
+              <h2 className="font-title text-title-md text-on-surface">Feature flags</h2>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!flagKey.trim()) return;
+                  void createFeatureFlag({ key: flagKey.trim(), environment: flagEnv, enabled: false }).then((created) => {
+                    setFlags((prev) => [created, ...prev]);
+                    setFlagKey('');
+                  });
+                }}
+                className="flex flex-wrap items-center gap-xs"
+              >
+                <input
+                  type="text"
+                  value={flagKey}
+                  onChange={(e) => setFlagKey(e.target.value)}
+                  placeholder="enable_new_scanner"
+                  className="h-7 px-sm rounded bg-surface border border-border font-mono text-mono-sm text-on-surface"
+                />
+                <select
+                  value={flagEnv}
+                  onChange={(e) => setFlagEnv(e.target.value as 'development' | 'staging' | 'production')}
+                  className="h-7 px-xs rounded bg-surface border border-border font-body text-body-sm text-on-surface"
+                >
+                  <option value="development">development</option>
+                  <option value="staging">staging</option>
+                  <option value="production">production</option>
+                </select>
+                <button
+                  type="submit"
+                  className="h-7 px-sm rounded bg-accent text-on-accent font-label text-label-sm"
+                >
+                  Add Flag
+                </button>
+              </form>
+            </div>
+            <div className="border border-border rounded bg-surface overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="h-9 border-b border-border bg-canvas font-label text-label-sm text-on-surface-muted">
+                    <th className="px-md font-medium">Key</th>
+                    <th className="px-md font-medium">Environment</th>
+                    <th className="px-md font-medium">State</th>
+                    <th className="px-md font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border font-body text-body-sm">
+                  {flags.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-md py-md text-center text-on-surface-muted">
+                        No feature flags configured yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    flags.map((f) => (
+                      <tr key={f.id} className="h-9">
+                        <td className="px-md font-mono text-mono-sm text-on-surface">{f.key}</td>
+                        <td className="px-md text-on-surface-muted">{f.environment}</td>
+                        <td className="px-md font-mono text-mono-sm text-on-surface">
+                          {f.enabled ? 'ENABLED' : 'DISABLED'}
+                        </td>
+                        <td className="px-md text-right space-x-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void toggleFeatureFlag(f.id, !f.enabled).then((updated) => {
+                                setFlags((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+                              });
+                            }}
+                            className="h-6 px-xs rounded border border-border-strong font-label text-label-sm text-on-surface"
+                          >
+                            {f.enabled ? 'Disable' : 'Enable'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void deleteFeatureFlag(f.id).then(() => {
+                                setFlags((prev) => prev.filter((x) => x.id !== f.id));
+                              });
+                            }}
+                            className="h-6 px-xs rounded border border-border font-label text-label-sm text-status-error-text"
+                          >
+                            Delete
+                          </button>
                         </td>
                       </tr>
                     ))

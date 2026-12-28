@@ -18,7 +18,7 @@ function getInitials(name: string): string {
 
 export function ProfilePage() {
   const navigate = useNavigate();
-  const { user, setUser, projects, openSignInDialog, signOut } = useApp();
+  const { user, authLoading, setUser, projects, openSignInDialog, signOut } = useApp();
 
   const [fullName, setFullName] = useState(user?.name ?? '');
   const [profileSaving, setProfileSaving] = useState(false);
@@ -38,6 +38,14 @@ export function ProfilePage() {
   useEffect(() => {
     setFullName(user?.name ?? '');
   }, [user?.name]);
+
+  if (authLoading && !user) {
+    return (
+      <div className="border border-border rounded bg-surface p-lg font-body text-body-sm text-on-surface-muted">
+        Loading account session...
+      </div>
+    );
+  }
 
   if (!user) {
     return (

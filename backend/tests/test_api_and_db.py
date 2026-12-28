@@ -47,7 +47,7 @@ def _build_test_client(tmp_path: Path) -> TestClient:
 
 
 def test_all_sqlalchemy_models_exported() -> None:
-    assert len(orm_models) == 22
+    assert len(orm_models) == 25
 
 
 def test_registration_accepts_frontend_name_field(tmp_path: Path) -> None:

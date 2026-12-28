@@ -307,4 +307,52 @@ export const codelensApi = {
     const { data } = await apiClient.post("/auth/register", payload);
     return data;
   },
+
+  scanAccessibility: async (projectId: string) => {
+    const { data } = await apiClient.post("/security/accessibility", { project_id: projectId });
+    return data;
+  },
+
+  listReleases: async (projectId: string) => {
+    const { data } = await apiClient.get("/releases", { params: { project_id: projectId } });
+    return data;
+  },
+
+  createRelease: async (payload: {
+    project_id: string;
+    version: string;
+    title: string;
+    changelog?: string;
+  }) => {
+    const { data } = await apiClient.post("/releases", payload);
+    return data;
+  },
+
+  publishRelease: async (releaseId: string) => {
+    const { data } = await apiClient.post(`/releases/${encodeURIComponent(releaseId)}/publish`);
+    return data;
+  },
+
+  listComments: async (projectId: string) => {
+    const { data } = await apiClient.get(`/projects/${encodeURIComponent(projectId)}/comments`);
+    return data;
+  },
+
+  createComment: async (
+    projectId: string,
+    payload: { file_path?: string; line_number?: number; body: string }
+  ) => {
+    const { data } = await apiClient.post(
+      `/projects/${encodeURIComponent(projectId)}/comments`,
+      payload
+    );
+    return data;
+  },
+
+  resolveComment: async (projectId: string, commentId: string) => {
+    const { data } = await apiClient.post(
+      `/projects/${encodeURIComponent(projectId)}/comments/${encodeURIComponent(commentId)}/resolve`
+    );
+    return data;
+  },
 };

@@ -20,6 +20,7 @@ import {
 
 interface AppContextValue {
   user: UserProfile | null;
+  authLoading: boolean;
   setUser: (user: UserProfile | null) => void;
   accountMenuOpen: boolean;
   setAccountMenuOpen: (open: boolean) => void;
@@ -77,6 +78,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [projectsLoading, setProjectsLoading] = useState(true);
   const [projectsError, setProjectsError] = useState<string | null>(null);
 
+  const [authLoading, setAuthLoading] = useState<boolean>(() => Boolean(getAuthToken()));
   const [healthState, setHealthState] = useState<AsyncHealthState>('loading');
   const [healthServices, setHealthServices] = useState<ServiceHealthItem[]>(initialServices);
   const [healthError, setHealthError] = useState<string | null>(null);
@@ -172,6 +174,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // Ignore session hydration failure when backend is unreachable
       } finally {
+        setAuthLoading(false);
         await refreshProjects();
       }
     })();
@@ -222,6 +225,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     <AppContext.Provider
       value={{
         user,
+        authLoading,
         setUser,
         accountMenuOpen,
         setAccountMenuOpen,

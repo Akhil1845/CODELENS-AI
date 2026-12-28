@@ -22,8 +22,59 @@ export function ProjectWorkspacePage() {
     queryFn: () => codelensApi.listProjectFiles(projectId!),
     enabled: Boolean(projectId),
   });
+
+  const { data: releases = [], refetch: refetchReleases } = useQuery({
+    queryKey: ["project-releases", projectId],
+    queryFn: () => codelensApi.listReleases(projectId!),
+    enabled: Boolean(projectId),
+  });
+
+  const { data: comments = [], refetch: refetchComments } = useQuery({
+    queryKey: ["project-comments", projectId],
+    queryFn: () => codelensApi.listComments(projectId!),
+    enabled: Boolean(projectId),
+  });
+
+  const createReleaseMutation = useMutation({
+    mutationFn: () =>
+      codelensApi.createRelease({
+        project_id: projectId!,
+        version: releaseVersion.trim(),
+        title: releaseTitle.trim(),
+      }),
+    onSuccess: () => {
+      setReleaseTitle("");
+      void refetchReleases();
+    },
+  });
+
+  const publishReleaseMutation = useMutation({
+    mutationFn: (id: string) => codelensApi.publishRelease(id),
+    onSuccess: () => void refetchReleases(),
+  });
+
+  const createCommentMutation = useMutation({
+    mutationFn: () =>
+      codelensApi.createComment(projectId!, {
+        file_path: commentFile.trim(),
+        body: commentBody.trim(),
+      }),
+    onSuccess: () => {
+      setCommentBody("");
+      void refetchComments();
+    },
+  });
+
+  const resolveCommentMutation = useMutation({
+    mutationFn: (commentId: string) => codelensApi.resolveComment(projectId!, commentId),
+    onSuccess: () => void refetchComments(),
+  });
   const [activeJob, setActiveJob] = useState<BackgroundJobItem | null>(null);
   const [jobError, setJobError] = useState<string | null>(null);
+  const [releaseVersion, setReleaseVersion] = useState("v0.1.0");
+  const [releaseTitle, setReleaseTitle] = useState("");
+  const [commentBody, setCommentBody] = useState("");
+  const [commentFile, setCommentFile] = useState("");
 
   const workflowMutation = useMutation({
     mutationFn: () =>
@@ -135,6 +186,7 @@ export function ProjectWorkspacePage() {
             { id: "testing", label: "Testing" },
             { id: "rag", label: "RAG Chat" },
             { id: "deploy", label: "Deployment" },
+            { id: "collab", label: "Releases & Review" },
           ].map((tab) => (
             <Tabs.Trigger
               key={tab.id}
@@ -211,6 +263,107 @@ export function ProjectWorkspacePage() {
           </Tabs.Content>
           <Tabs.Content value="deploy">
             <DeploymentPanel projectId={project.id} />
+          </Tabs.Content>
+          <Tabs.Content value="collab">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="space-y-3">
+                <h3 className="font-title text-title-md text-on-surface">Releases</h3>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={releaseVersion}
+                    onChange={(e) => setReleaseVersion(e.target.value)}
+                    placeholder="v1.0.0"
+                    className="h-8 w-28 px-2 rounded border border-border bg-surface font-mono text-xs text-on-surface"
+                  />
+                  <input
+                    type="text"
+                    value={releaseTitle}
+                    onChange={(e) => setReleaseTitle(e.target.value)}
+                    placeholder="Release title"
+                    className="h-8 flex-1 px-2 rounded border border-border bg-surface text-xs text-on-surface"
+                  />
+                  <button
+                    type="button"
+                    disabled={!releaseTitle.trim() || createReleaseMutation.isPending}
+                    onClick={() => createReleaseMutation.mutate()}
+                    className="h-8 px-3 rounded bg-accent text-on-accent font-label text-label-sm disabled:opacity-50"
+                  >
+                    Create Release
+                  </button>
+                </div>
+                <div className="space-y-2">
+                  {(releases as Array<{ id: string; version: string; title: string; status: string }>).map((r) => (
+                    <div key={r.id} className="rounded border border-border bg-canvas p-2.5 flex items-center justify-between text-xs">
+                      <div>
+                        <span className="font-mono font-semibold text-on-surface">{r.version}</span>{" "}
+                        <span className="text-on-surface-muted">{r.title}</span>
+                      </div>
+                      {r.status === "draft" ? (
+                        <button
+                          type="button"
+                          onClick={() => publishReleaseMutation.mutate(r.id)}
+                          className="h-6 px-2 rounded border border-border-strong text-on-surface"
+                        >
+                          Publish
+                        </button>
+                      ) : (
+                        <span className="font-mono text-status-success-text uppercase">{r.status}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <h3 className="font-title text-title-md text-on-surface">Review Comments</h3>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={commentFile}
+                    onChange={(e) => setCommentFile(e.target.value)}
+                    placeholder="app/main.py (optional)"
+                    className="h-8 w-44 px-2 rounded border border-border bg-surface font-mono text-xs text-on-surface"
+                  />
+                  <input
+                    type="text"
+                    value={commentBody}
+                    onChange={(e) => setCommentBody(e.target.value)}
+                    placeholder="Add review comment..."
+                    className="h-8 flex-1 px-2 rounded border border-border bg-surface text-xs text-on-surface"
+                  />
+                  <button
+                    type="button"
+                    disabled={!commentBody.trim() || createCommentMutation.isPending}
+                    onClick={() => createCommentMutation.mutate()}
+                    className="h-8 px-3 rounded bg-accent text-on-accent font-label text-label-sm disabled:opacity-50"
+                  >
+                    Post
+                  </button>
+                </div>
+                <div className="space-y-2">
+                  {(comments as Array<{ id: string; file_path: string; body: string; resolved: boolean }>).map((cm) => (
+                    <div key={cm.id} className="rounded border border-border bg-canvas p-2.5 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        {cm.file_path && <div className="font-mono text-on-surface-muted">{cm.file_path}</div>}
+                        <p className="text-on-surface">{cm.body}</p>
+                      </div>
+                      {!cm.resolved ? (
+                        <button
+                          type="button"
+                          onClick={() => resolveCommentMutation.mutate(cm.id)}
+                          className="h-6 px-2 rounded border border-border-strong text-on-surface shrink-0"
+                        >
+                          Resolve
+                        </button>
+                      ) : (
+                        <span className="font-mono text-status-success-text shrink-0">RESOLVED</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
           </Tabs.Content>
         </div>
       </Tabs.Root>
