@@ -570,8 +570,11 @@ class CentralOrchestrator:
             executed_now = set(outputs.keys())
             ready: list[str] = []
             for aid in remaining:
+                descriptor = self.registry.get(aid).descriptor
                 deps_in_plan = [
-                    dep for dep in self.registry.get(aid).descriptor.depends_on if dep in plan
+                    dep
+                    for dep in (*descriptor.depends_on, *descriptor.run_after)
+                    if dep in plan and dep != aid
                 ]
                 if all(dep in executed_now for dep in deps_in_plan):
                     ready.append(aid)

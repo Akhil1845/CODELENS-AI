@@ -773,3 +773,43 @@ async def test_model_router_complexity_profiles_and_offline_mode() -> None:
     assert refused["error_type"] == "not_configured"
     assert "Offline mode" in refused["error"]
     assert groq.calls == ["llama-3.3-70b"]
+
+
+async def test_run_after_orders_without_pulling_agents_into_plan() -> None:
+    order: list[str] = []
+
+    def _recorder(name: str) -> Any:
+        async def _fn(agent_input: AgentInput) -> AgentOutput:
+            seen = sorted((agent_input.context.get("agent_outputs") or {}).keys())
+            order.append(f"{name}:{','.join(seen)}")
+            return AgentOutput(
+                agent_id=name, status=AgentStatus.COMPLETED, project_id=agent_input.project_id
+            )
+
+        return _fn
+
+    registry = AgentRegistry()
+    second = _StubAgent("second", fn=_recorder("second"))
+    second.descriptor.run_after.append("first")
+    registry.register(second)
+    registry.register(_StubAgent("first", fn=_recorder("first")))
+    orchestrator = CentralOrchestrator(registry=registry)
+
+    both = await orchestrator.execute(
+        project_id="proj_run_after",
+        project_path=None,
+        instruction="ordered",
+        requested_agents=["second", "first"],
+    )
+    assert both["status"] == AgentStatus.COMPLETED.value
+    assert order == ["first:", "second:first"]
+
+    order.clear()
+    alone = await orchestrator.execute(
+        project_id="proj_run_after",
+        project_path=None,
+        instruction="alone",
+        requested_agents=["second"],
+    )
+    assert alone["execution_plan"] == ["second"]
+    assert order == ["second:"]

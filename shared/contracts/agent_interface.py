@@ -60,6 +60,8 @@ class AgentDescriptor(BaseModel):
     timeout_seconds: int = Field(default=60, ge=1, le=600)
     supports_parallel: bool = False
     depends_on: list[str] = Field(default_factory=list)
+    # Soft ordering: run after these agents *if* they are in the same plan (never auto-added).
+    run_after: list[str] = Field(default_factory=list)
 
 
 class BaseAgent(ABC):
