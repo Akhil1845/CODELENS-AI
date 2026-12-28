@@ -8,6 +8,7 @@ import time
 from fastapi import HTTPException, status
 from redis.exceptions import RedisError
 
+from backend.app.core.config import get_settings
 from backend.app.jobs.redis_client import get_redis_client
 
 _memory_lock = threading.Lock()
@@ -37,8 +38,12 @@ def check_rate_limit(key: str, *, limit: int, window_seconds: int) -> None:
                 headers={"Retry-After": str(window_seconds)},
             )
         return
-    except (RedisError, AttributeError):
-        pass
+    except (RedisError, AttributeError) as exc:
+        if get_settings().app_env.lower() in {"production", "prod"}:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Rate-limiting service is temporarily unavailable.",
+            ) from exc
 
     now = time.monotonic()
     with _memory_lock:

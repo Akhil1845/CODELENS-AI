@@ -524,3 +524,66 @@ def test_auth_register_and_password_reset_rate_limiting(
             json={"token": "x" * 32, "new_password": "NewPassword123!"},
         )
         assert res_blocked.status_code == 429
+
+
+def test_audit_csv_neutralizes_formula_injection(tmp_path: Path) -> None:
+    from backend.app.audit.service import AuditService
+
+    client, session_factory = _build_client(tmp_path)
+    with client:
+        user_id, token = _register_and_auth(client, session_factory, email="csv-owner@codelens.local")
+        headers = {"Authorization": f"Bearer {token}"}
+        create_res = client.post(
+            "/api/v1/projects",
+            headers=headers,
+            json={"name": "Formula Test Project", "description": "formula test"},
+        )
+        assert create_res.status_code == 201
+        project_id = create_res.json()["id"]
+
+        with session_factory() as db:
+            AuditService().record(
+                db,
+                actor_id=user_id,
+                project_id=project_id,
+                action="=CMD('calc')",
+                resource_type="@SUM(A1)",
+                resource_id="+SUM(1,2)",
+                details={"formula": "-1+1"},
+            )
+            db.commit()
+
+        csv_res = client.get(
+            f"/api/v1/audit/export?format=csv&project_id={project_id}",
+            headers=headers,
+        )
+        assert csv_res.status_code == 200
+        rows = list(csv.reader(io.StringIO(csv_res.text)))
+        assert len(rows) >= 2
+        for row in rows[1:]:
+            for cell in row:
+                if cell:
+                    assert cell[0] not in {"=", "+", "-", "@", "\t", "\r"}
+        assert any(row[4] == "'=CMD('calc')" and row[6] == "'+SUM(1,2)" for row in rows[1:])
+
+
+def test_rate_limit_fails_closed_in_production(monkeypatch) -> None:
+    from fastapi import HTTPException
+    from redis.exceptions import RedisError
+
+    from backend.app.core import rate_limit
+
+    settings = get_settings()
+    monkeypatch.setattr(
+        rate_limit,
+        "get_settings",
+        lambda: settings.model_copy(update={"app_env": "production", "secret_key": "x" * 40, "vault_master_key": "y" * 40}),
+    )
+
+    def _broken_redis():
+        raise RedisError("redis down")
+
+    monkeypatch.setattr(rate_limit, "get_redis_client", _broken_redis)
+    with pytest.raises(HTTPException) as exc_info:
+        rate_limit.check_rate_limit("rl:prod:test", limit=5, window_seconds=60)
+    assert exc_info.value.status_code == 503

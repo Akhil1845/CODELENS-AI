@@ -24,7 +24,8 @@ export const apiClient = axios.create({
 });
 
 apiClient.interceptors.request.use((config) => {
-  const token = localStorage.getItem("codelens_token");
+  const token =
+    localStorage.getItem("codelens_token") ?? sessionStorage.getItem("codelens_token");
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { PasswordStrengthBar } from "@/stitch/components/PasswordStrengthBar";
@@ -38,55 +38,64 @@ describe("Stitch Auth & Profile Pages", () => {
     expect(screen.getByText("Strong")).toBeInTheDocument();
   });
 
-  it("renders ResetPasswordPage with PasswordStrengthBar", () => {
-    render(
-      <MemoryRouter initialEntries={["/reset-password?token=testtoken123"]}>
-        <AppProvider>
-          <ResetPasswordPage />
-        </AppProvider>
-      </MemoryRouter>
-    );
+  it("renders ResetPasswordPage with PasswordStrengthBar", async () => {
+    await act(async () => {
+      render(
+        <MemoryRouter initialEntries={["/reset-password?token=testtoken123"]}>
+          <AppProvider>
+            <ResetPasswordPage />
+          </AppProvider>
+        </MemoryRouter>
+      );
+    });
 
     expect(screen.getByText("Reset password")).toBeInTheDocument();
     expect(screen.getByText("At least 6 characters.")).toBeInTheDocument();
   });
 
-  it("renders ProfilePage signed-out state with Sign in action", () => {
-    render(
-      <MemoryRouter>
-        <AppProvider>
-          <ProfilePage />
-        </AppProvider>
-      </MemoryRouter>
-    );
+  it("renders ProfilePage signed-out state with Sign in action", async () => {
+    await act(async () => {
+      render(
+        <MemoryRouter>
+          <AppProvider>
+            <ProfilePage />
+          </AppProvider>
+        </MemoryRouter>
+      );
+    });
 
     expect(screen.getByText("You are signed out")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
   });
 
 
-  it("renders ProjectsPage and OrganizationsPage", () => {
+  it("renders ProjectsPage and OrganizationsPage", async () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const { rerender } = render(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <AppProvider>
-            <ProjectsPage />
-          </AppProvider>
-        </MemoryRouter>
-      </QueryClientProvider>
-    );
+    let rerender!: ReturnType<typeof render>["rerender"];
+    await act(async () => {
+      ({ rerender } = render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <AppProvider>
+              <ProjectsPage />
+            </AppProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      ));
+    });
     expect(screen.getByText("Projects")).toBeInTheDocument();
 
-    rerender(
-      <QueryClientProvider client={qc}>
-        <MemoryRouter>
-          <AppProvider>
-            <OrganizationsPage />
-          </AppProvider>
-        </MemoryRouter>
-      </QueryClientProvider>
-    );
+    await act(async () => {
+      rerender(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter>
+            <AppProvider>
+              <OrganizationsPage />
+            </AppProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+    });
     expect(screen.getByText("Organizations")).toBeInTheDocument();
   });
 
@@ -105,15 +114,17 @@ describe("Stitch Auth & Profile Pages", () => {
     expect(screen.getByRole("button", { name: "Propose Patch Diff" })).toBeInTheDocument();
   });
 
-  it("renders VaultPage and ApprovalsPage signed-out states", () => {
-    render(
-      <MemoryRouter>
-        <AppProvider>
-          <VaultPage />
-          <ApprovalsPage />
-        </AppProvider>
-      </MemoryRouter>
-    );
+  it("renders VaultPage and ApprovalsPage signed-out states", async () => {
+    await act(async () => {
+      render(
+        <MemoryRouter>
+          <AppProvider>
+            <VaultPage />
+            <ApprovalsPage />
+          </AppProvider>
+        </MemoryRouter>
+      );
+    });
     expect(screen.getByText("Credential Vault")).toBeInTheDocument();
     expect(screen.getByText("Approval Gates")).toBeInTheDocument();
   });

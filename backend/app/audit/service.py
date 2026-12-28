@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from backend.app.dependencies.auth import get_accessible_project, list_accessible_projects
+from backend.app.dependencies.auth import get_accessible_project
 from backend.app.models.entities import AuditLog, User
 from shared.enums import UserRole
 
@@ -62,16 +62,35 @@ class AuditService:
             project = get_accessible_project(db, project_id, user)
             query = query.filter(AuditLog.project_id == project.id)
         elif user.role != UserRole.ADMIN.value:
-            accessible_ids = [p.id for p in list_accessible_projects(db, user, limit=500)]
-            if accessible_ids:
-                query = query.filter(
-                    or_(
-                        AuditLog.project_id.in_(accessible_ids),
-                        AuditLog.actor_id == user.id,
+            from backend.app.models.entities import (
+                OrganizationMembership,
+                Project,
+                ProjectMember,
+            )
+
+            membership_clauses = [
+                Project.owner_id == user.id,
+                Project.id.in_(
+                    db.query(ProjectMember.project_id).filter(ProjectMember.user_id == user.id)
+                ),
+                Project.id.in_(
+                    db.query(Project.id)
+                    .join(
+                        OrganizationMembership,
+                        Project.organization_id == OrganizationMembership.organization_id,
                     )
+                    .filter(OrganizationMembership.user_id == user.id)
+                ),
+            ]
+            if user.organization_id:
+                membership_clauses.append(Project.organization_id == user.organization_id)
+            accessible_project_subquery = db.query(Project.id).filter(or_(*membership_clauses))
+            query = query.filter(
+                or_(
+                    AuditLog.project_id.in_(accessible_project_subquery),
+                    AuditLog.actor_id == user.id,
                 )
-            else:
-                query = query.filter(AuditLog.actor_id == user.id)
+            )
 
         if actor_id:
             query = query.filter(AuditLog.actor_id == actor_id)
@@ -107,17 +126,23 @@ class AuditService:
                 "details",
             ]
         )
+        def _sanitize_csv_cell(value: object) -> str:
+            text = "" if value is None else str(value)
+            if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+                return "'" + text
+            return text
+
         for entry in logs:
             writer.writerow(
                 [
-                    entry.id,
-                    entry.created_at.isoformat() if entry.created_at else "",
-                    entry.project_id or "",
-                    entry.actor_id or "",
-                    entry.action,
-                    entry.resource_type,
-                    entry.resource_id or "",
-                    json.dumps(entry.details or {}, sort_keys=True),
+                    _sanitize_csv_cell(entry.id),
+                    _sanitize_csv_cell(entry.created_at.isoformat() if entry.created_at else ""),
+                    _sanitize_csv_cell(entry.project_id or ""),
+                    _sanitize_csv_cell(entry.actor_id or ""),
+                    _sanitize_csv_cell(entry.action),
+                    _sanitize_csv_cell(entry.resource_type),
+                    _sanitize_csv_cell(entry.resource_id or ""),
+                    _sanitize_csv_cell(json.dumps(entry.details or {}, sort_keys=True)),
                 ]
             )
         return buffer.getvalue()
