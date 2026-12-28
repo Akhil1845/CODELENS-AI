@@ -24,6 +24,7 @@ flowchart TD
 Every agent inherits from `BaseAgent` (`shared/contracts/agent_interface.py`) and returns `AgentOutput`:
 
 - `agent_id`
+- `task_id`
 - `status` (`pending`, `running`, `completed`, `partially_completed`, `failed`, `cancelled`, `blocked`)
 - `project_id`
 - `findings`
@@ -36,7 +37,7 @@ Every agent inherits from `BaseAgent` (`shared/contracts/agent_interface.py`) an
 
 ## Specialist Coverage
 
-The default registry registers 14 specialist agents covering CodeLens AI's core capabilities:
+The default registry registers 15 specialist agents covering CodeLens AI's core capabilities:
 
 - **Project Analysis**: `project_analysis` (deterministic without an LLM)
 - **Architecture Understanding**: `project_analysis`, `technology_detection`, `llm_discovery`, `agent_discovery`, `code_analysis`
@@ -48,6 +49,7 @@ The default registry registers 14 specialist agents covering CodeLens AI's core 
 - **Documentation**: `documentation`
 - **Project Generation**: `project_generation`
 - **Deployment Assistant**: `devops`
+- **Code Generation**: `code_generation` (LLM-proposed unified diffs; never applied without approval)
 
 ## Shared Workflow State (`WorkflowState`)
 
@@ -57,10 +59,12 @@ Nodes communicate strictly through typed `WorkflowState` (`agent_engine/state/wo
 - Routing & planning: `requested_agents`, `selected_agents`, `execution_plan`, `routing_reason`
 - Execution controls: `model_provider`, `model_name`, `retry_config`
 - Approval state: `approval_required`, `approval_status`, `approval_gate`
-- Results & observability: `agent_outputs`, `intelligence_report`, `rag_indexed`, `errors`, `execution_logs`, `evaluation_summary`, `summary`, `status`, `started_at`, `completed_at`, `total_execution_time`
+- Results & observability: `agent_outputs`, `intelligence_report`, `rag_indexed`, `errors`, `execution_logs`, `evaluation_summary`, `summary`, `status`, `started_at`, `completed_at`, `total_execution_time`, `pending_actions`, `fix_verification`, `memory_context`
 
 ## Retries, Timeouts & Failure Isolation
 
+- `get_orchestrator()` reads defaults from `AGENT_MAX_RETRIES`, `AGENT_RETRY_BACKOFF_SECONDS`, `AGENT_DEFAULT_TIMEOUT_SECONDS`.
+- Blocking domain-module calls run via `run_blocking()` (`asyncio.to_thread`) so timeouts and parallelism hold.
 - Configurable at orchestrator initialization (`max_retries`, `retry_backoff_seconds`, `default_timeout_seconds`) or per `execute()` call.
 - Every attempt is wrapped in `asyncio.wait_for(...)`; timeouts produce explicit `FAILED` outputs with `metadata["timed_out"] = True`.
 - Unhandled exceptions inside custom `BaseAgent.execute()` overrides are captured per agent so sibling parallel agents complete safely.
@@ -71,12 +75,13 @@ Nodes communicate strictly through typed `WorkflowState` (`agent_engine/state/wo
 
 - Triggers on `SENSITIVE_ACTION_TYPES` (`production_deploy`, `destructive_git`, `apply_code_patch`, `github_push`), `environment="production"`, `deploy_execute=True` with `devops`, or explicit `require_approval=True`.
 - Without a checkpointer, blocks before executing specialists and returns `status="blocked"`, `approval_required=True`, `approval_status="pending"`.
-- With a LangGraph checkpointer (e.g., `MemorySaver`), pauses via `interrupt()` and resumes via `CentralOrchestrator.resume_approval(...)`.
+- With a LangGraph checkpointer (e.g., `MemorySaver`), pauses via `interrupt()` and resumes via `CentralOrchestrator.resume_approval(...)` or `POST /api/v1/agents/approvals/{thread_id}`. `get_orchestrator()` uses an in-memory checkpointer.
 
 ## Model Router (`agent_engine/model_router/`)
 
 - Supports **Ollama** locally (`http://localhost:11434`) without requiring cloud keys.
-- Supports **OpenAI-compatible**, **Anthropic**, and **Google Gemini** adapters via environment variables (`backend/app/core/config.py`).
+- Supports **OpenAI-compatible**, **Anthropic**, **Google Gemini**, **Groq** and **Hugging Face** adapters via environment variables (`backend/app/core/config.py`, `agent_engine/settings.py`).
+- Complexity routes (`LLM_ROUTE_SIMPLE`/`CODE`/`REASONING`) and `LLM_OFFLINE_ONLY` (Ollama only) are configurable.
 - Supports task/agent-level model routing via `agent_model_routes` and dynamic adapter registration.
 - LLM-backed agents (`documentation`, `project_generation`) forward `provider`, `model`, `temperature`, `allow_fallback`, `timeout_seconds`, and `task_type` from workflow state/parameters.
 - Tracks `usage_calls`, `error_counts`, `last_errors`, and per-attempt latency.
