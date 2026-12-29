@@ -17,20 +17,41 @@ def summarize_architecture(
     agents: list[TechnologyMatch],
     rag_components: list[TechnologyMatch],
     infrastructure: list[TechnologyMatch],
+    architecture_flow_count: int = 0,
 ) -> str:
     """Construct a factual, non-speculative architecture summary from observed evidence."""
     lang_names = ", ".join(m.name for m in languages) or "none detected"
-    fw_names = ", ".join(f"{m.name} ({m.status.value})" for m in frameworks) or "none detected"
-    db_names = ", ".join(f"{m.name} ({m.status.value})" for m in databases) or "none detected"
+    web_fws = [m for m in frameworks if m.category == "framework"]
+    api_clients = [m for m in frameworks if m.category == "api_client"]
+    api_specs = [m for m in frameworks if m.category == "api_spec"]
+    auth_mechs = [m for m in frameworks if m.category in {"authentication", "authorization"}]
+
+    db_engines = [m for m in databases if m.category not in {"orm", "odm", "database_schema", "database_migration"}]
+    orms = [m for m in databases if m.category in {"orm", "odm"}]
+
+    fw_names = ", ".join(f"{m.name} ({m.status.value})" for m in web_fws) or "none detected"
+    db_names = ", ".join(f"{m.name} ({m.status.value})" for m in db_engines) or "none detected"
     llm_names = ", ".join(f"{m.name} ({m.status.value})" for m in llms) or "none detected"
     agent_names = ", ".join(f"{m.name} ({m.status.value})" for m in agents) or "none detected"
     rag_names = ", ".join(f"{m.name} ({m.status.value})" for m in rag_components) or "none detected"
     infra_names = ", ".join(m.name for m in infrastructure) or "none detected"
 
-    return (
+    base = (
         f"Inspected {file_count} files ({total_lines} lines). "
         f"Languages: {lang_names}. Frameworks: {fw_names}. "
         f"Databases: {db_names}. API endpoints detected: {len(apis)}. "
         f"LLM integrations: {llm_names}. Agents: {agent_names}. "
         f"RAG components: {rag_names}. Infrastructure configs: {infra_names}."
     )
+    extras: list[str] = []
+    if api_clients:
+        extras.append(f"Outbound API clients: {', '.join(m.name for m in api_clients)}.")
+    if api_specs:
+        extras.append(f"API specs: {', '.join(m.name for m in api_specs)}.")
+    if orms:
+        extras.append(f"ORMs/ODMs: {', '.join(m.name for m in orms)}.")
+    if auth_mechs:
+        extras.append(f"Auth architecture: {', '.join(m.name for m in auth_mechs)}.")
+    if architecture_flow_count > 0:
+        extras.append(f"Static architecture flows traced: {architecture_flow_count}.")
+    return f"{base} {' '.join(extras)}" if extras else base

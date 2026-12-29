@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
+from intelligence.architecture.relationships import ArchitectureGraph
 from intelligence.discovery.dependencies.usage_analyzer import DependencyUsageReport
 from intelligence.evidence.collector import format_evidence_source, normalize_line_number
 from shared.enums import EvidenceStatus, SeverityLevel
@@ -28,6 +29,10 @@ class AnalysisCoverage:
     js_ts_files_scanned: int = 0
     mcp_config_parse_errors: int = 0
     mcp_config_error_files: tuple[str, ...] = ()
+    api_spec_parse_errors: int = 0
+    api_spec_error_files: tuple[str, ...] = ()
+    schema_parse_errors: int = 0
+    schema_error_files: tuple[str, ...] = ()
     scanner_errors: int = 0
     scanner_error_reasons: dict[str, int] = field(default_factory=dict)
     scanner_error_files: tuple[tuple[str, str], ...] = ()
@@ -361,6 +366,10 @@ def _coverage_metadata(cov: AnalysisCoverage) -> dict[str, Any]:
         "js_ts_files_scanned": cov.js_ts_files_scanned,
         "mcp_config_parse_errors": cov.mcp_config_parse_errors,
         "mcp_config_error_files": list(cov.mcp_config_error_files[:_MAX_COVERAGE_DIAGNOSTICS]),
+        "api_spec_parse_errors": cov.api_spec_parse_errors,
+        "api_spec_error_files": list(cov.api_spec_error_files[:_MAX_COVERAGE_DIAGNOSTICS]),
+        "schema_parse_errors": cov.schema_parse_errors,
+        "schema_error_files": list(cov.schema_error_files[:_MAX_COVERAGE_DIAGNOSTICS]),
         "scanner_errors": cov.scanner_errors,
         "scanner_error_reasons": dict(sorted(cov.scanner_error_reasons.items())),
         "excluded_files_count": cov.excluded_files_count,
@@ -413,6 +422,42 @@ def _coverage_diagnostic_evidence(cov: AnalysisCoverage) -> list[EvidenceItem]:
                 },
             )
         )
+    for fp in cov.api_spec_error_files[:_MAX_COVERAGE_DIAGNOSTICS]:
+        if len(items) >= _MAX_COVERAGE_DIAGNOSTICS:
+            break
+        items.append(
+            EvidenceItem(
+                source=fp,
+                file_path=fp,
+                snippet=None,
+                status=EvidenceStatus.UNKNOWN,
+                confidence=1.0,
+                collector="analysis_coverage",
+                details={
+                    "error_category": "api_spec_parse_error",
+                    "code": "api_spec_error",
+                    "message": "Unable to parse API specification file.",
+                },
+            )
+        )
+    for fp in cov.schema_error_files[:_MAX_COVERAGE_DIAGNOSTICS]:
+        if len(items) >= _MAX_COVERAGE_DIAGNOSTICS:
+            break
+        items.append(
+            EvidenceItem(
+                source=fp,
+                file_path=fp,
+                snippet=None,
+                status=EvidenceStatus.UNKNOWN,
+                confidence=1.0,
+                collector="analysis_coverage",
+                details={
+                    "error_category": "schema_parse_error",
+                    "code": "schema_error",
+                    "message": "Unable to parse database schema file.",
+                },
+            )
+        )
     for fp, reason in cov.scanner_error_files[:_MAX_COVERAGE_DIAGNOSTICS]:
         if len(items) >= _MAX_COVERAGE_DIAGNOSTICS:
             break
@@ -457,6 +502,14 @@ def _incomplete_reason_clause(
         reasons.append(
             f"{cov.mcp_config_parse_errors} MCP configuration file(s) could not be parsed"
         )
+    if include_mcp_config and cov.api_spec_parse_errors > 0:
+        reasons.append(
+            f"{cov.api_spec_parse_errors} API specification file(s) could not be parsed"
+        )
+    if include_mcp_config and cov.schema_parse_errors > 0:
+        reasons.append(
+            f"{cov.schema_parse_errors} database schema file(s) could not be parsed"
+        )
     if cov.scanner_errors > 0:
         reasons.append(f"{cov.scanner_errors} file/directory error(s) occurred during scanning")
     if cov.usage_analysis_failed:
@@ -472,6 +525,7 @@ def build_intelligence_findings(
     *,
     usage_report: DependencyUsageReport | None = None,
     coverage: AnalysisCoverage | None = None,
+    architecture_relationships: ArchitectureGraph | None = None,
 ) -> list[Finding]:
     """Emit transparent summary findings honoring incomplete static-analysis coverage."""
     cov = _resolve_effective_coverage(report, usage_report, coverage)
@@ -483,6 +537,8 @@ def build_intelligence_findings(
     has_hard_incomplete = (
         cov.python_parse_errors > 0
         or cov.mcp_config_parse_errors > 0
+        or cov.api_spec_parse_errors > 0
+        or cov.schema_parse_errors > 0
         or cov.scanner_errors > 0
         or cov.usage_analysis_failed
     )
@@ -590,10 +646,70 @@ def build_intelligence_findings(
                 )
             )
 
-    _emit_matches(report.frameworks, "framework")
-    _emit_matches(report.databases, "database")
+    def _emit_grouped(items: list[TechnologyMatch], default_category: str) -> None:
+        by_cat: dict[str, list[TechnologyMatch]] = {}
+        for item in items:
+            cat = item.category or default_category
+            by_cat.setdefault(cat, []).append(item)
+        for cat, cat_items in by_cat.items():
+            for idx, item in enumerate(cat_items[:15]):
+                first_ev = item.evidence[0] if item.evidence else None
+                findings.append(
+                    Finding(
+                        id=f"{report.project_id}:intel:{cat}:{idx}",
+                        title=f"Detected {item.name} ({cat})",
+                        description=item.notes or f"Confirmed {item.name} in project workspace.",
+                        category=cat,
+                        severity=SeverityLevel.INFO,
+                        evidence_status=item.status,
+                        file_path=first_ev.file_path if first_ev else None,
+                        line_start=first_ev.line_start if first_ev else None,
+                        line_end=first_ev.line_end if first_ev else None,
+                        evidence=item.evidence,
+                    )
+                )
+
+    _emit_grouped(report.frameworks, "framework")
+    _emit_grouped(report.databases, "database")
     _emit_matches(report.llms, "llm")
     _emit_matches(report.agents, "agent")
     _emit_matches(report.rag_components, "rag")
+    if architecture_relationships is not None and (
+        architecture_relationships.nodes or architecture_relationships.edges
+    ):
+        arch_meta = architecture_relationships.to_metadata()
+        direct_edges = sum(1 for e in architecture_relationships.edges if e.verification == "direct")
+        arch_status = (
+            EvidenceStatus.SOURCE_CONFIRMED
+            if direct_edges > 0
+            else (EvidenceStatus.INFERRED if architecture_relationships.edges else EvidenceStatus.UNKNOWN)
+        )
+        findings.append(
+            Finding(
+                id=f"{report.project_id}:intel:architecture_relationships",
+                title="Application architecture relationships",
+                description=(
+                    f"Mapped {len(architecture_relationships.nodes)} component node(s), "
+                    f"{len(architecture_relationships.edges)} relationship edge(s) "
+                    f"({direct_edges} direct, {architecture_relationships.unresolved_count} unresolved dynamic), "
+                    f"and {len(architecture_relationships.flows)} traced flow(s). "
+                    "Static evidence only; runtime execution is not verified."
+                ),
+                category="architecture_relationship",
+                severity=SeverityLevel.INFO,
+                evidence_status=arch_status,
+                evidence=[
+                    EvidenceItem(
+                        source="architecture_relationships",
+                        snippet=None,
+                        status=arch_status,
+                        confidence=0.9 if direct_edges > 0 else 0.7,
+                        collector="architecture_relationships",
+                        details=arch_meta,
+                    )
+                ],
+                metadata=arch_meta,
+            )
+        )
     findings.extend(_build_dependency_usage_findings(report, usage_report))
     return findings

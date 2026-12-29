@@ -7,12 +7,20 @@ from functools import lru_cache
 from pathlib import Path
 
 from intelligence.architecture.analyzer import summarize_architecture
+from intelligence.architecture.relationships import build_architecture_relationships
 from intelligence.discovery.agents.detector import (
     AgentDetectionDiagnostics,
     detect_agents_with_diagnostics,
 )
-from intelligence.discovery.apis.detector import detect_apis
-from intelligence.discovery.databases.detector import detect_databases
+from intelligence.discovery.apis.detector import (
+    ApiAnalysisDiagnostics,
+    analyze_apis_with_diagnostics,
+)
+from intelligence.discovery.auth.detector import discover_auth_architecture
+from intelligence.discovery.databases.detector import (
+    DatabaseAnalysisDiagnostics,
+    analyze_databases_with_diagnostics,
+)
 from intelligence.discovery.dependencies.detector import merge_dependency_usage
 from intelligence.discovery.dependencies.usage_analyzer import (
     DependencyUsageReport,
@@ -26,7 +34,7 @@ from intelligence.discovery.rag.detector import detect_rag_components
 from intelligence.reports.builder import AnalysisCoverage, build_intelligence_findings
 from intelligence.repository.scanner import RepositoryScanResult, scan_repository
 from intelligence.scanners.manifest_parser import parse_manifests, to_dependency_matches
-from shared.schemas import IntelligenceReport
+from shared.schemas import IntelligenceReport, TechnologyMatch
 from shared.utilities import validate_project_id
 
 _MAX_MANIFEST_WARNINGS = 20
@@ -48,9 +56,27 @@ def _format_warning_location(file_path: str, line_number: int | None) -> str:
     return f"{file_path}:{line_number}" if line_number is not None else file_path
 
 
+def _merge_framework_matches(
+    api_frameworks: list[TechnologyMatch],
+    rule_frameworks: list[TechnologyMatch],
+) -> list[TechnologyMatch]:
+    """Deduplicate frameworks, preferring richer AST-backed API framework entries."""
+    merged: list[TechnologyMatch] = []
+    seen: set[tuple[str, str]] = set()
+    for match in [*api_frameworks, *rule_frameworks]:
+        key = (match.name.strip().lower(), match.category)
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(match)
+    return merged
+
+
 def _build_analysis_coverage(
     scan_result: RepositoryScanResult,
     agent_diag: AgentDetectionDiagnostics,
+    api_diag: ApiAnalysisDiagnostics,
+    db_diag: DatabaseAnalysisDiagnostics,
     usage_report: DependencyUsageReport | None,
     *,
     usage_failed: bool,
@@ -90,7 +116,11 @@ def _build_analysis_coverage(
     )
 
     py_error_files: list[tuple[str, int | None, str]] = []
-    py_parse_errors = agent_diag.python_parse_errors
+    py_parse_errors = max(
+        agent_diag.python_parse_errors,
+        api_diag.python_parse_errors,
+        db_diag.python_parse_errors,
+    )
     if usage_report is not None:
         py_parse_errors = max(py_parse_errors, usage_report.files_failed)
         for uw in usage_report.warnings:
@@ -110,6 +140,10 @@ def _build_analysis_coverage(
         js_ts_files_scanned=agent_diag.js_ts_files_scanned,
         mcp_config_parse_errors=agent_diag.mcp_config_parse_errors,
         mcp_config_error_files=agent_diag.mcp_config_error_files,
+        api_spec_parse_errors=api_diag.api_spec_parse_errors,
+        api_spec_error_files=api_diag.api_spec_error_files,
+        schema_parse_errors=db_diag.schema_parse_errors,
+        schema_error_files=db_diag.schema_error_files,
         scanner_errors=total_scanner_errors,
         scanner_error_reasons=dict(sorted(scanner_error_reasons.items())),
         scanner_error_files=tuple(scanner_error_files),
@@ -147,7 +181,7 @@ class IntelligenceService:
             warnings.append(f"Additional manifest warnings omitted ({omitted} more).")
 
         languages = detect_languages(files)
-        frameworks = detect_frameworks(files, deps)
+        rule_frameworks = detect_frameworks(files, deps)
         base_dependencies = to_dependency_matches(deps)
         usage_report: DependencyUsageReport | None = None
         usage_failed = False
@@ -166,8 +200,24 @@ class IntelligenceService:
             dependencies = base_dependencies
             warnings.append(_USAGE_FAILURE_WARNING)
 
-        databases = detect_databases(files, deps)
-        apis = detect_apis(files)
+        db_result = analyze_databases_with_diagnostics(files, deps)
+        databases = db_result.matches
+        for schema_path in db_result.diagnostics.schema_error_files[:_MAX_SCAN_WARNINGS]:
+            warnings.append(f"[schema_error] {schema_path}: Unable to parse database schema file.")
+
+        api_result = analyze_apis_with_diagnostics(files, deps)
+        apis = api_result.endpoint_matches
+        for spec_path in api_result.diagnostics.api_spec_error_files[:_MAX_SCAN_WARNINGS]:
+            warnings.append(f"[api_spec_error] {spec_path}: Unable to parse API specification file.")
+
+        auth_matches = discover_auth_architecture(files, deps, routes=api_result.routes)
+        frameworks = (
+            _merge_framework_matches(api_result.framework_matches, rule_frameworks)
+            + api_result.client_matches
+            + api_result.spec_matches
+            + auth_matches
+        )
+
         llms = detect_llms(files, deps)
         agent_result = detect_agents_with_diagnostics(files, deps)
         agents = agent_result.matches
@@ -177,6 +227,14 @@ class IntelligenceService:
             )
         rag_components = detect_rag_components(files, deps)
         infrastructure = detect_infrastructure(files)
+
+        arch_graph = build_architecture_relationships(
+            files=files,
+            routes=api_result.routes,
+            clients=api_result.clients,
+            databases=databases,
+            schema=db_result.schema,
+        )
 
         total_lines = sum(f.line_count for f in files)
         summary = summarize_architecture(
@@ -190,11 +248,14 @@ class IntelligenceService:
             agents=agents,
             rag_components=rag_components,
             infrastructure=infrastructure,
+            architecture_flow_count=len(arch_graph.flows),
         )
 
         coverage = _build_analysis_coverage(
             scan_result,
             agent_result.diagnostics,
+            api_result.diagnostics,
+            db_result.diagnostics,
             usage_report,
             usage_failed=usage_failed,
         )
@@ -219,6 +280,7 @@ class IntelligenceService:
             report,
             usage_report=usage_report,
             coverage=coverage,
+            architecture_relationships=arch_graph,
         )
         return report
 

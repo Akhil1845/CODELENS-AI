@@ -1,60 +1,69 @@
-"""API route and endpoint discovery from source files."""
+"""Unified API framework, endpoint, outbound client, and specification discovery facade."""
 
 from __future__ import annotations
 
-import re
+from dataclasses import dataclass, field
 
-from intelligence.evidence.collector import make_line_evidence
+from intelligence.discovery.apis.clients import ClientRecord, discover_api_clients
+from intelligence.discovery.apis.routes import RouteRecord, analyze_api_frameworks_and_routes
+from intelligence.discovery.apis.specs import discover_api_specs
 from intelligence.repository.scanner import ScannedFile
-from shared.enums import EvidenceStatus
+from intelligence.scanners.manifest_parser import DeclaredDependency
 from shared.schemas import TechnologyMatch
 
-_API_PATTERNS: tuple[tuple[str, tuple[str, ...], re.Pattern[str]], ...] = (
-    (
-        "FastAPI / Starlette Route",
-        (".py",),
-        re.compile(r"@(?:router|app)\.(get|post|put|patch|delete|websocket)\(\s*['\"]([^'\"]+)['\"]"),
-    ),
-    (
-        "Express Route",
-        (".js", ".ts", ".jsx", ".tsx"),
-        re.compile(r"\b(?:app|router)\.(get|post|put|patch|delete)\(\s*['\"]([^'\"]+)['\"]"),
-    ),
-    (
-        "Flask Route",
-        (".py",),
-        re.compile(r"@(?:app|bp|blueprint)\.route\(\s*['\"]([^'\"]+)['\"]"),
-    ),
-)
+
+@dataclass(frozen=True)
+class ApiAnalysisDiagnostics:
+    """Safe, non-secret parse diagnostics for API analysis."""
+
+    python_parse_errors: int = 0
+    python_parse_error_files: tuple[str, ...] = ()
+    api_spec_parse_errors: int = 0
+    api_spec_error_files: tuple[str, ...] = ()
+    routes_truncated: bool = False
+
+
+@dataclass(frozen=True)
+class ApiAnalysisResult:
+    """Structured result covering endpoints, frameworks, clients, and specs."""
+
+    endpoint_matches: list[TechnologyMatch] = field(default_factory=list)
+    framework_matches: list[TechnologyMatch] = field(default_factory=list)
+    client_matches: list[TechnologyMatch] = field(default_factory=list)
+    spec_matches: list[TechnologyMatch] = field(default_factory=list)
+    routes: list[RouteRecord] = field(default_factory=list)
+    clients: list[ClientRecord] = field(default_factory=list)
+    diagnostics: ApiAnalysisDiagnostics = field(default_factory=ApiAnalysisDiagnostics)
+
+
+def analyze_apis_with_diagnostics(
+    files: list[ScannedFile],
+    deps: list[DeclaredDependency] | None = None,
+) -> ApiAnalysisResult:
+    """Discover API frameworks, endpoints, outbound clients, and local API specs."""
+    dep_list = deps or []
+    endpoints, frameworks, routes, py_errs, py_err_files, routes_trunc = (
+        analyze_api_frameworks_and_routes(files, dep_list)
+    )
+    client_matches, client_records = discover_api_clients(files, dep_list)
+    spec_matches, spec_errs, spec_err_files = discover_api_specs(files)
+    return ApiAnalysisResult(
+        endpoint_matches=endpoints,
+        framework_matches=frameworks,
+        client_matches=client_matches,
+        spec_matches=spec_matches,
+        routes=routes,
+        clients=client_records,
+        diagnostics=ApiAnalysisDiagnostics(
+            python_parse_errors=py_errs,
+            python_parse_error_files=tuple(py_err_files),
+            api_spec_parse_errors=spec_errs,
+            api_spec_error_files=tuple(spec_err_files),
+            routes_truncated=routes_trunc,
+        ),
+    )
 
 
 def detect_apis(files: list[ScannedFile]) -> list[TechnologyMatch]:
-    """Detect concrete HTTP endpoints defined in source code."""
-    matches: list[TechnologyMatch] = []
-    for f in files:
-        if f.extension not in {".py", ".js", ".ts", ".jsx", ".tsx"}:
-            continue
-        for line_no, line in enumerate(f.content.splitlines(), start=1):
-            for framework_label, exts, pattern in _API_PATTERNS:
-                if f.extension not in exts:
-                    continue
-                m = pattern.search(line)
-                if m:
-                    route_label = " ".join(m.groups()).upper() if len(m.groups()) > 1 else m.group(1)
-                    matches.append(
-                        TechnologyMatch(
-                            name=route_label,
-                            category="api_endpoint",
-                            status=EvidenceStatus.SOURCE_CONFIRMED,
-                            evidence=[
-                                make_line_evidence(
-                                    f,
-                                    line_number=line_no,
-                                    snippet=line,
-                                    collector="api_detector",
-                                )
-                            ],
-                            notes=framework_label,
-                        )
-                    )
-    return matches
+    """Backward-compatible facade returning HTTP/WebSocket endpoint matches only."""
+    return analyze_apis_with_diagnostics(files, []).endpoint_matches

@@ -106,11 +106,19 @@ _ADDITIONAL_CODE_EXTENSIONS: dict[str, tuple[str, str]] = {
     ".tf": ("terraform", "infrastructure"),
 }
 
+_ADDITIONAL_SCHEMA_EXTENSIONS: dict[str, tuple[str, str]] = {
+    ".graphql": ("graphql", "schema"),
+    ".gql": ("graphql", "schema"),
+    ".proto": ("protobuf", "schema"),
+    ".prisma": ("prisma", "schema"),
+}
+
 DEFAULT_EXTENSION_CLASSIFICATIONS: dict[str, tuple[str, str]] = {
     **{ext: (lang, "code") for ext, lang in SUPPORTED_CODE_EXTENSIONS.items()},
     **{ext: (lang, "config") for ext, lang in SUPPORTED_CONFIG_EXTENSIONS.items()},
     **{ext: (lang, "documentation") for ext, lang in SUPPORTED_DOC_EXTENSIONS.items()},
     **_ADDITIONAL_CODE_EXTENSIONS,
+    **_ADDITIONAL_SCHEMA_EXTENSIONS,
 }
 
 # Exact lowercase filename -> (language, category) for manifests, build, and infra files.
