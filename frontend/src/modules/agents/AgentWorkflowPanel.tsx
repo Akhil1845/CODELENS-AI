@@ -88,7 +88,7 @@ export function AgentWorkflowPanel({ projectId }: { projectId: string }) {
   return (
     <div className="space-y-4 text-xs">
       <div className="space-y-2">
-        <label className="block text-slate-300 font-medium" htmlFor="agent-instruction">
+        <label className="block text-on-surface font-medium" htmlFor="agent-instruction">
           Request
         </label>
         <textarea
@@ -96,14 +96,14 @@ export function AgentWorkflowPanel({ projectId }: { projectId: string }) {
           value={instruction}
           onChange={(e) => setInstruction(e.target.value)}
           rows={2}
-          className="w-full rounded-lg border border-slate-700 bg-surface-800 p-2 text-slate-100"
+          className="w-full rounded-lg border border-border-strong bg-surface p-2 text-on-surface focus:outline-none focus:ring-2 focus:ring-accent"
         />
         <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label="Workflow"
             value={mode}
             onChange={(e) => setMode(e.target.value)}
-            className="rounded-lg border border-slate-700 bg-surface-800 px-2 py-1.5 text-slate-100"
+            className="rounded-lg border border-border-strong bg-surface px-2 py-1.5 text-on-surface"
           >
             <option value="auto">Auto-route from request</option>
             {WORKFLOWS.map((wf) => (
@@ -115,31 +115,38 @@ export function AgentWorkflowPanel({ projectId }: { projectId: string }) {
           <button
             onClick={run}
             disabled={running || !instruction.trim()}
-            className="rounded-lg bg-brand-500 hover:bg-brand-600 disabled:opacity-50 px-4 py-1.5 font-semibold text-slate-950"
+            className="rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 px-4 py-1.5 font-semibold text-on-accent"
           >
             {running ? "Running..." : "Run Agents"}
           </button>
         </div>
       </div>
 
-      {error && <p className="text-rose-400">{error}</p>}
+      {error && (
+        <p className="rounded border border-status-danger-border bg-status-danger-bg px-3 py-2 text-status-danger-text">
+          {error}
+        </p>
+      )}
 
       {plan.length > 0 && (
         <div className="space-y-2">
-          <div className="flex justify-between text-slate-400">
+          <div className="flex justify-between text-on-surface-muted">
             <span>
               Progress: {finished.length}/{plan.length} agents
             </span>
             <span>{percent}%</span>
           </div>
-          <div className="h-2 rounded bg-surface-800" role="progressbar" aria-valuenow={percent}>
-            <div className="h-2 rounded bg-brand-500" style={{ width: `${percent}%` }} />
+          <div className="h-2 rounded bg-surface-elevated" role="progressbar" aria-valuenow={percent}>
+            <div className="h-2 rounded bg-accent" style={{ width: `${percent}%` }} />
           </div>
-          <ul className="grid grid-cols-2 md:grid-cols-3 gap-1 font-mono">
+          <ul className="grid grid-cols-2 md:grid-cols-3 gap-1.5 font-mono">
             {plan.map((aid) => (
-              <li key={aid} className="flex justify-between rounded bg-surface-800 px-2 py-1">
-                <span className="text-slate-200">{aid}</span>
-                <span className="text-slate-400">{statuses[aid] ?? "pending"}</span>
+              <li
+                key={aid}
+                className="flex justify-between rounded border border-border bg-canvas px-2.5 py-1.5"
+              >
+                <span className="text-on-surface">{aid}</span>
+                <span className="text-on-surface-muted">{statuses[aid] ?? "pending"}</span>
               </li>
             ))}
           </ul>
@@ -147,42 +154,45 @@ export function AgentWorkflowPanel({ projectId }: { projectId: string }) {
       )}
 
       {result && (
-        <div className="rounded-xl border border-brand-500/30 bg-surface-900 p-3 space-y-2">
-          <div className="font-semibold text-brand-400">
+        <div className="rounded-xl border border-border-strong bg-canvas p-3.5 space-y-2">
+          <div className="font-semibold text-accent-text">
             Workflow status: {result.status.toUpperCase()}
             {result.routing_reason && (
-              <span className="ml-2 font-mono text-slate-400">({result.routing_reason})</span>
+              <span className="ml-2 font-mono text-on-surface-muted">({result.routing_reason})</span>
             )}
           </div>
-          <p className="text-slate-300">{result.summary}</p>
+          <p className="text-on-surface">{result.summary}</p>
           {result.errors.length > 0 && (
-            <ul className="list-disc pl-4 text-rose-300">
+            <ul className="list-disc pl-4 text-status-danger-text">
               {result.errors.slice(0, 10).map((e, i) => (
                 <li key={i}>{e}</li>
               ))}
             </ul>
           )}
           {result.awaiting_approval && (
-            <div className="flex items-center gap-2">
-              <span className="text-amber-300">Human approval required before agents run.</span>
+            <div className="flex items-center gap-2 rounded border border-status-warning-border bg-status-warning-bg px-3 py-2">
+              <span className="text-status-warning-text">Human approval required before agents run.</span>
               <button
                 onClick={() => decide(true)}
                 disabled={running}
-                className="rounded bg-emerald-500 px-3 py-1 font-semibold text-slate-950"
+                className="rounded bg-status-success-text px-3 py-1 font-semibold text-white"
               >
                 Approve
               </button>
               <button
                 onClick={() => decide(false)}
                 disabled={running}
-                className="rounded bg-rose-500 px-3 py-1 font-semibold text-slate-950"
+                className="rounded bg-status-danger-text px-3 py-1 font-semibold text-white"
               >
                 Reject
               </button>
             </div>
           )}
           {(result.pending_actions ?? []).map((action) => (
-            <div key={action.agent_id} className="rounded border border-amber-500/40 p-2 text-amber-200">
+            <div
+              key={action.agent_id}
+              className="rounded border border-status-warning-border bg-status-warning-bg p-2.5 text-status-warning-text"
+            >
               {action.agent_id} proposed {action.files.length} file change(s) — not applied, approval
               required: <span className="font-mono">{action.files.join(", ")}</span>
             </div>

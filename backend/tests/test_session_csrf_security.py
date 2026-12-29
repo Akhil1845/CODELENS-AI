@@ -226,3 +226,74 @@ def test_bearer_client_bypasses_csrf_and_expired_jwt_rejected(tmp_path: Path) ->
             headers={"Authorization": f"Bearer {expired}"},
         )
         assert expired_res.status_code == 401
+
+
+def test_agent_stream_and_approval_enforce_auth_csrf_and_project_rbac(tmp_path: Path) -> None:
+    client = _build_client(tmp_path)
+    with client:
+        owner = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "agent-owner@codelens.local",
+                "full_name": "Agent Owner",
+                "password": "StrongPassword123!",
+            },
+        )
+        assert owner.status_code == 201
+        owner_csrf = client.cookies.get(CSRF_COOKIE_NAME)
+        assert owner_csrf
+
+        # Cookie-authenticated POST /agents/run/stream without X-CSRF-Token -> 403
+        no_csrf = client.post(
+            "/api/v1/agents/run/stream",
+            json={"project_id": "nonexistent", "instruction": "Analyze"},
+        )
+        assert no_csrf.status_code == 403
+        assert no_csrf.json()["error"]["code"] == "csrf_failed"
+
+        proj = client.post(
+            "/api/v1/projects",
+            json={"name": "Private Agent Project", "description": "RBAC test"},
+            headers={CSRF_HEADER_NAME: owner_csrf},
+        )
+        assert proj.status_code == 201
+        project_id = proj.json()["id"]
+
+        # Unauthenticated requests to stream & approval endpoints -> 401
+        client.cookies.clear()
+        assert (
+            client.post(
+                "/api/v1/agents/run/stream",
+                json={"project_id": project_id, "instruction": "Analyze"},
+            ).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/api/v1/agents/approvals/thread-1",
+                json={"approved": True},
+            ).status_code
+            == 401
+        )
+
+        # Separate non-member user cannot stream agents on owner's private project -> 403
+        other = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "agent-intruder@codelens.local",
+                "full_name": "Intruder",
+                "password": "StrongPassword123!",
+            },
+        )
+        assert other.status_code == 201
+        other_token = other.json()["access_token"]
+        client.cookies.clear()
+
+        # Separate non-member user cannot stream agents on owner's private project (404 to prevent IDOR enumeration)
+        cross_user = client.post(
+            "/api/v1/agents/run/stream",
+            json={"project_id": project_id, "instruction": "Analyze"},
+            headers={"Authorization": f"Bearer {other_token}"},
+        )
+        assert cross_user.status_code in {403, 404}
+
