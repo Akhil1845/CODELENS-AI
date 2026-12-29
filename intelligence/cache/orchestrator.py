@@ -201,7 +201,12 @@ def _validate_slot_data(slot: str, data: Mapping[str, Any]) -> bool:
                 for k in ("entities", "relationships", "indexes", "enums", "migrations")
             )
         if slot == "module_imports":
-            return isinstance(data.get("kind"), str) and isinstance(data.get("parse_error"), bool)
+            kind = data.get("kind")
+            if not isinstance(kind, str) or not isinstance(data.get("parse_error"), bool):
+                return False
+            if kind == "jsts":
+                return data.get("schema") == 2 and isinstance(data.get("entries"), list)
+            return True
     except Exception:  # noqa: BLE001 — reject malformed cached entries cleanly
         return False
     return False

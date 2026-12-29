@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from intelligence.detectors.pattern_matcher import _matchable_lines
 from intelligence.evidence.collector import (
     format_evidence_source,
     make_line_evidence,
@@ -17,6 +18,9 @@ from shared.schemas import EvidenceItem, TechnologyMatch
 _EMBEDDING_RE = re.compile(r"\bembed_texts\(|SentenceTransformer\(|\bOllamaEmbeddings\(|/api/embeddings")
 _VECTOR_RE = re.compile(r"chromadb\.(?:Persistent|Http)Client|get_or_create_collection|pgvector|VectorStore")
 _RETRIEVAL_RE = re.compile(r"\bretrieve_context\(|\.similarity_search\(|\.query\(")
+_RAG_EXTS: frozenset[str] = frozenset(
+    {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"}
+)
 
 
 def detect_rag_components(
@@ -28,15 +32,18 @@ def detect_rag_components(
     retrieval_ev: list[EvidenceItem] = []
 
     for f in files:
-        if f.extension not in {".py", ".ts", ".js"}:
+        if f.extension.lower() not in _RAG_EXTS:
             continue
-        for line_no, line in enumerate(f.content.splitlines(), start=1):
+        raw_lines, matchable_lines = _matchable_lines(f)
+        for line_no, (raw_line, line) in enumerate(zip(raw_lines, matchable_lines, strict=False), start=1):
+            if not line.strip():
+                continue
             if _EMBEDDING_RE.search(line) and len(embed_ev) < 3:
-                embed_ev.append(make_line_evidence(f, line_number=line_no, snippet=line, collector="rag_detector"))
+                embed_ev.append(make_line_evidence(f, line_number=line_no, snippet=raw_line, collector="rag_detector"))
             if _VECTOR_RE.search(line) and len(vector_ev) < 3:
-                vector_ev.append(make_line_evidence(f, line_number=line_no, snippet=line, collector="rag_detector"))
+                vector_ev.append(make_line_evidence(f, line_number=line_no, snippet=raw_line, collector="rag_detector"))
             if _RETRIEVAL_RE.search(line) and len(retrieval_ev) < 3:
-                retrieval_ev.append(make_line_evidence(f, line_number=line_no, snippet=line, collector="rag_detector"))
+                retrieval_ev.append(make_line_evidence(f, line_number=line_no, snippet=raw_line, collector="rag_detector"))
 
     matches: list[TechnologyMatch] = []
     if embed_ev and vector_ev and retrieval_ev:

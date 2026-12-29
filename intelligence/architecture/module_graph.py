@@ -30,11 +30,16 @@ from enum import StrEnum
 from typing import Any
 
 from intelligence.architecture.relationships import ArchitectureGraph
-from intelligence.detectors.pattern_matcher import _filter_non_python_lines
 from intelligence.discovery.agents.scope import _SECRET_LIKE_LITERAL_RE, dotted_name
 from intelligence.discovery.apis.clients import ClientRecord
 from intelligence.discovery.apis.routes import RouteRecord
 from intelligence.discovery.databases.schema_extractor import SchemaExtractionResult
+from intelligence.discovery.dependencies.jsts_analyzer import extract_jsts_import_facts
+from intelligence.discovery.dependencies.jsts_config import (
+    JS_TS_SOURCE_EXT_SET,
+    build_jsts_config_index,
+    resolve_jsts_import,
+)
 from intelligence.discovery.dependencies.usage_analyzer import (
     _STDLIB_MODULES,
     KNOWN_PACKAGE_TO_MODULES,
@@ -60,54 +65,7 @@ MAX_LAYER_VIOLATIONS = 50
 MAX_EDGE_EVIDENCE = 5
 
 _JS_TS_EXTS: tuple[str, ...] = (".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs")
-_JS_TS_EXT_SET: frozenset[str] = frozenset(_JS_TS_EXTS)
-_NODE_BUILTINS: frozenset[str] = frozenset(
-    {
-        "assert",
-        "async_hooks",
-        "buffer",
-        "child_process",
-        "cluster",
-        "console",
-        "crypto",
-        "dgram",
-        "dns",
-        "events",
-        "fs",
-        "http",
-        "http2",
-        "https",
-        "inspector",
-        "module",
-        "net",
-        "os",
-        "path",
-        "perf_hooks",
-        "process",
-        "querystring",
-        "readline",
-        "repl",
-        "stream",
-        "string_decoder",
-        "test",
-        "timers",
-        "tls",
-        "tty",
-        "url",
-        "util",
-        "v8",
-        "vm",
-        "worker_threads",
-        "zlib",
-    }
-)
-
-_JS_STATIC_IMPORT_RE = re.compile(
-    r"""\b(?:import|export)\s+(?:(type)\s+)?(?:[^'";]+?\s+from\s+)?(['"])([^'"\s]+)\2"""
-)
-_JS_REQUIRE_RE = re.compile(r"""\brequire\s*\(\s*(['"])([^'"\s]+)\1\s*\)""")
-_JS_DYNAMIC_IMPORT_RE = re.compile(r"""\bimport\s*\(\s*([^)]+?)\s*\)""")
-_STRING_LIT_RE = re.compile(r"""^(['"])([^'"]+)\1$""")
+_JS_TS_EXT_SET: frozenset[str] = JS_TS_SOURCE_EXT_SET
 
 _LAYER_ORDER: dict[str, int] = {
     "api": 0,
@@ -427,20 +385,6 @@ def _dir_of(rel_path: str) -> str:
     return norm.rsplit("/", 1)[0] if "/" in norm else ""
 
 
-def _resolve_relative_posix(base_dir: str, spec: str) -> str | None:
-    parts = [p for p in base_dir.split("/") if p]
-    for seg in spec.split("/"):
-        if not seg or seg == ".":
-            continue
-        if seg == "..":
-            if not parts:
-                return None
-            parts.pop()
-        else:
-            parts.append(seg)
-    return "/".join(parts)
-
-
 def _build_python_index(
     files: Sequence[ScannedFile],
 ) -> tuple[dict[str, str], frozenset[str], dict[str, str]]:
@@ -526,13 +470,6 @@ def _build_declared_npm_set(deps: Sequence[DeclaredDependency]) -> frozenset[str
     return frozenset(names)
 
 
-def _npm_package_root(spec: str) -> str:
-    if spec.startswith("@") and "/" in spec:
-        parts = spec.split("/")
-        return "/".join(parts[:2])
-    return spec.split("/", 1)[0]
-
-
 def _resolve_python_abs_target(
     module: str,
     symbol: str | None,
@@ -614,29 +551,6 @@ def _collect_python_imports(
                 dynamic_calls.append((ln, lit, callee))
 
     return imports, dynamic_calls
-
-
-def _resolve_jsts_relative(
-    base_dir: str,
-    spec: str,
-    all_file_set: frozenset[str],
-) -> str | None:
-    joined = _resolve_relative_posix(base_dir, spec)
-    if joined is None:
-        return None
-    candidates: list[str] = [joined]
-    if joined.endswith((".js", ".jsx", ".mjs", ".cjs")):
-        stem = joined.rsplit(".", 1)[0]
-        for ts_ext in (".ts", ".tsx", ".mts", ".cts"):
-            candidates.append(f"{stem}{ts_ext}")
-    for ext in _JS_TS_EXTS:
-        candidates.append(f"{joined}{ext}")
-    for ext in _JS_TS_EXTS:
-        candidates.append(f"{joined}/index{ext}")
-    for cand in candidates:
-        if cand in all_file_set:
-            return cand
-    return None
 
 
 def _tarjan_sccs(adj: dict[str, list[str]]) -> list[list[str]]:
@@ -1152,32 +1066,7 @@ def extract_file_import_facts(file: ScannedFile) -> dict[str, Any]:
         }
 
     if ext in _JS_TS_EXT_SET:
-        norm_ext = ".js" if ext in {".mjs", ".cjs"} else (".ts" if ext in {".mts", ".cts"} else ext)
-        code = "\n".join(_filter_non_python_lines(norm_ext, file.content.splitlines()))
-        static_specs: list[list[Any]] = []
-        for m in _JS_STATIC_IMPORT_RE.finditer(code):
-            if m.group(1):
-                continue
-            static_specs.append([code.count("\n", 0, m.start()) + 1, m.group(3)])
-        for m in _JS_REQUIRE_RE.finditer(code):
-            static_specs.append([code.count("\n", 0, m.start()) + 1, m.group(2)])
-        dynamic_specs: list[list[Any]] = []
-        for dm in _JS_DYNAMIC_IMPORT_RE.finditer(code):
-            ln_d = code.count("\n", 0, dm.start()) + 1
-            arg = dm.group(1).strip()
-            lit_m = _STRING_LIT_RE.match(arg)
-            safe_lit: str | None = None
-            if lit_m:
-                cand = lit_m.group(2).strip()
-                if cand and not _SECRET_LIKE_LITERAL_RE.search(cand) and len(cand) <= 100:
-                    safe_lit = cand
-            dynamic_specs.append([ln_d, safe_lit])
-        return {
-            "kind": "jsts",
-            "parse_error": False,
-            "static_specs": static_specs,
-            "dynamic_specs": dynamic_specs,
-        }
+        return extract_jsts_import_facts(file)
 
     return {"kind": "none", "parse_error": False}
 
@@ -1333,6 +1222,7 @@ def build_module_architecture_graph(
                 readable_code_files.append(f)
 
     all_file_set = frozenset(all_code_files)
+    jsts_config = build_jsts_config_index(sorted_files)
     py_mod_to_file, py_internal_roots, _py_file_to_mod = _build_python_index(readable_code_files)
     declared_py_map = _build_declared_python_map(deps)
     declared_npm = _build_declared_npm_set(deps)
@@ -1664,32 +1554,61 @@ def build_module_architecture_graph(
                 )
 
         elif ext in _JS_TS_EXT_SET:
-            base_dir = _dir_of(norm)
-            for raw_spec in file_facts.get("static_specs", []):
-                ln_js = normalize_line_number(raw_spec[0])
-                spec = str(raw_spec[1])
+            if bool(file_facts.get("parse_error")):
+                parse_errors += 1
+                error_files.append(norm)
+            for raw_entry in file_facts.get("entries", []):
+                if not isinstance(raw_entry, dict):
+                    continue
+                ln_js = normalize_line_number(raw_entry.get("line_number"))
+                spec = str(raw_entry.get("specifier") or "")
+                kind = str(raw_entry.get("kind") or "import")
+                is_type_only = bool(raw_entry.get("is_type_only", False))
+                is_dynamic = bool(raw_entry.get("is_dynamic", False))
                 ev_ref = _make_ref(norm, ln_js)
-                if spec.startswith(("./", "../")):
-                    target_js = _resolve_jsts_relative(base_dir, spec, all_file_set)
-                    if target_js is not None:
-                        internal_imports += 1
-                        _add_edge(
-                            src_nid,
-                            f"module:{target_js}",
-                            "imports",
-                            RelationshipProvenance.DIRECT,
-                            EvidenceStatus.SOURCE_CONFIRMED,
-                            0.9,
-                            ev_ref,
-                        )
-                    else:
-                        _record_unresolved(norm, ln_js, spec, "missing_internal_target", f.language)
-                elif spec.startswith(("@/", "~/")):
-                    _record_unresolved(norm, ln_js, spec, "unmapped_path_alias", f.language)
-                elif spec.startswith("node:") or spec in _NODE_BUILTINS:
+
+                if is_dynamic:
+                    dynamic_imports += 1
+                if spec == "[REDACTED]" or (is_dynamic and spec == "import(...)"):
+                    _record_unresolved(norm, ln_js, spec, "dynamic_import", f.language)
+                    continue
+
+                resolved = resolve_jsts_import(norm, spec, all_file_set, jsts_config)
+                edge_meta: dict[str, Any] = {}
+                if is_type_only:
+                    edge_meta["type_checking_only"] = True
+                    edge_meta["type_only"] = True
+                if is_dynamic:
+                    edge_meta["dynamic_import"] = True
+                if kind == "export_from":
+                    edge_meta["reexport"] = True
+
+                if resolved.category == "internal" and resolved.target_file is not None:
+                    internal_imports += 1
+                    prov = (
+                        RelationshipProvenance.INFERRED
+                        if is_dynamic
+                        else RelationshipProvenance.DIRECT
+                    )
+                    status = (
+                        EvidenceStatus.INFERRED
+                        if is_dynamic
+                        else EvidenceStatus.SOURCE_CONFIRMED
+                    )
+                    _add_edge(
+                        src_nid,
+                        f"module:{resolved.target_file}",
+                        "imports",
+                        prov,
+                        status,
+                        0.72 if is_dynamic else 0.92,
+                        ev_ref,
+                        edge_meta,
+                    )
+                elif resolved.category == "stdlib":
                     stdlib_imports += 1
-                else:
-                    pkg_root = _npm_package_root(spec)
+                elif resolved.category == "external" and resolved.package_name is not None:
+                    pkg_root = resolved.package_name
                     external_imports += 1
                     is_decl = pkg_root.lower() in declared_npm
                     ext_nid = _ensure_ext_dep("npm", pkg_root, declared=is_decl)
@@ -1697,38 +1616,20 @@ def build_module_architecture_graph(
                         src_nid,
                         ext_nid,
                         "depends_on_package",
-                        RelationshipProvenance.DIRECT if is_decl else RelationshipProvenance.INFERRED,
-                        EvidenceStatus.SOURCE_CONFIRMED if is_decl else EvidenceStatus.INFERRED,
-                        0.88 if is_decl else 0.7,
+                        RelationshipProvenance.DIRECT if (is_decl and not is_dynamic) else RelationshipProvenance.INFERRED,
+                        EvidenceStatus.SOURCE_CONFIRMED if (is_decl and not is_dynamic) else EvidenceStatus.INFERRED,
+                        0.88 if (is_decl and not is_dynamic) else 0.7,
                         ev_ref,
-                        {"declared": is_decl},
+                        {**edge_meta, "declared": is_decl},
                     )
-
-            for raw_dspec in file_facts.get("dynamic_specs", []):
-                dynamic_imports += 1
-                ln_d = normalize_line_number(raw_dspec[0])
-                safe_lit = str(raw_dspec[1]) if isinstance(raw_dspec[1], str) else None
-                if safe_lit and safe_lit.startswith(("./", "../")):
-                    target_d = _resolve_jsts_relative(base_dir, safe_lit, all_file_set)
-                    if target_d is not None:
-                        _add_edge(
-                            src_nid,
-                            f"module:{target_d}",
-                            "imports",
-                            RelationshipProvenance.INFERRED,
-                            EvidenceStatus.INFERRED,
-                            0.72,
-                            _make_ref(norm, ln_d),
-                            {"dynamic_import": True},
-                        )
-                        continue
-                _record_unresolved(
-                    norm,
-                    ln_d,
-                    safe_lit or "import(...)",
-                    "dynamic_import",
-                    f.language,
-                )
+                else:
+                    _record_unresolved(
+                        norm,
+                        ln_js,
+                        spec,
+                        resolved.reason or "unresolved_import",
+                        f.language,
+                    )
 
     # 3. Merge Phase C typed component graph (route -> controller/handler -> service -> repo -> model -> db).
     if arch_graph is not None:

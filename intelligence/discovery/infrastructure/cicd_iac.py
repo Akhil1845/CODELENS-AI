@@ -333,16 +333,56 @@ def _extract_braced_body(text: str, open_brace_idx: int) -> str:
     return ""
 
 
+def _strip_hcl_comments(text: str) -> str:
+    """Strip ``#``, ``//``, and ``/* */`` comments outside double-quoted HCL strings."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_str = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            if end == -1:
+                break
+            out.extend("\n" for c in text[i + 2 : end] if c == "\n")
+            i = end + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def parse_terraform(file: ScannedFile) -> tuple[TechnologyMatch | None, bool]:
     if file.extension.lower() != ".tf":
         return None, True
-    if file.content.count("{") != file.content.count("}"):
+    cleaned = _strip_hcl_comments(file.content)
+    if cleaned.count("{") != cleaned.count("}"):
         return None, False
-
-    # Strip '#' and '//' comments.
-    cleaned = "\n".join(
-        line.split("#", 1)[0].split("//", 1)[0] for line in file.content.splitlines()
-    )
     providers: set[str] = set()
     req_providers: dict[str, dict[str, str | None]] = {}
     resource_types: set[str] = set()

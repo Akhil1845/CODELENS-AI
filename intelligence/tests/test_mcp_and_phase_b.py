@@ -755,3 +755,29 @@ def test_mcp_jsts_audit_regressions_cross_stmt_type_only_tab_and_dynamic_note() 
     assert dyn_match.evidence[0].details["dynamic_constructs_count"] == 1
     assert "dynamic/unresolved construct(s)" in (dyn_match.notes or "")
 
+
+def test_rag_detector_ignores_comments_and_supports_tsx() -> None:
+    from intelligence.discovery.rag.detector import detect_rag_components
+
+    comment_only_py = _src(
+        "rag_notes.py",
+        '"""Example: embed_texts() and chromadb.PersistentClient() and retrieve_context()"""\n'
+        "# embed_texts(x)\n"
+        "# chromadb.PersistentClient()\n"
+        "# retrieve_context(q)\n",
+    )
+    comment_only_js = _src(
+        "rag_notes.ts",
+        "// embed_texts(x)\n/* chromadb.PersistentClient(); retrieve_context(q); */\n",
+    )
+    assert detect_rag_components([comment_only_py, comment_only_js], []) == []
+
+    tsx_rag = _src(
+        "RagView.tsx",
+        "embed_texts(docs);\nconst vs = new VectorStore();\nvs.similarity_search('q');\n",
+    )
+    matches = detect_rag_components([tsx_rag], [])
+    assert len(matches) == 1
+    assert matches[0].name == "End-to-End RAG Pipeline"
+    assert matches[0].status == EvidenceStatus.SOURCE_CONFIRMED
+

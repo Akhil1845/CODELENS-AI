@@ -39,7 +39,7 @@ ANALYZER_VERSIONS: Mapping[str, str] = MappingProxyType(
         "infrastructure": "1.0.0",
         "api_spec": "1.0.0",
         "schema": "1.0.0",
-        "module_imports": "1.0.0",
+        "module_imports": "2.0.0",
     }
 )
 

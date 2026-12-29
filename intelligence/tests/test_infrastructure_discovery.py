@@ -421,3 +421,19 @@ stringData:
 
     make_m = next(m for m in result.matches if m.name == "Makefile")
     assert make_m.evidence[0].details["targets"] == ["build", "test"]
+
+
+def test_terraform_preserves_quoted_hashes_and_urls_and_ignores_comment_braces() -> None:
+    tf = _sf(
+        "infra/urls.tf",
+        '# example comment with unbalanced brace {\n'
+        'resource "aws_ssm_parameter" "endpoint" { value = "https://example.com/a#b" }\n'
+        '/* block comment with brace { */\n'
+        'output "url" { value = aws_ssm_parameter.endpoint.value }\n',
+    )
+    res = analyze_infrastructure_with_diagnostics([tf])
+    assert res.diagnostics.infra_parse_errors == 0
+    assert len(res.matches) == 1
+    det = res.matches[0].evidence[0].details
+    assert det["resource_types"] == ["aws_ssm_parameter"]
+    assert det["output_names"] == ["url"]
