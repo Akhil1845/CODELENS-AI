@@ -18,6 +18,9 @@ def summarize_architecture(
     rag_components: list[TechnologyMatch],
     infrastructure: list[TechnologyMatch],
     architecture_flow_count: int = 0,
+    cycle_count: int = 0,
+    layer_violation_count: int = 0,
+    pattern_names: tuple[str, ...] = (),
 ) -> str:
     """Construct a factual, non-speculative architecture summary from observed evidence."""
     lang_names = ", ".join(m.name for m in languages) or "none detected"
@@ -65,4 +68,10 @@ def summarize_architecture(
         extras.append(f"Cryptography/hashing: {', '.join(m.name for m in crypto_mechs)}.")
     if architecture_flow_count > 0:
         extras.append(f"Static architecture flows traced: {architecture_flow_count}.")
+    if pattern_names:
+        extras.append(f"Architecture patterns: {', '.join(pattern_names)}.")
+    if cycle_count > 0:
+        extras.append(f"Circular dependencies detected: {cycle_count}.")
+    if layer_violation_count > 0:
+        extras.append(f"Potential layer violations: {layer_violation_count}.")
     return f"{base} {' '.join(extras)}" if extras else base

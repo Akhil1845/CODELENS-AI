@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
+from intelligence.architecture.module_graph import TypedArchitectureGraph
 from intelligence.architecture.relationships import ArchitectureGraph
 from intelligence.discovery.dependencies.usage_analyzer import DependencyUsageReport
 from intelligence.evidence.collector import format_evidence_source, normalize_line_number
@@ -580,6 +581,8 @@ def build_intelligence_findings(
     usage_report: DependencyUsageReport | None = None,
     coverage: AnalysisCoverage | None = None,
     architecture_relationships: ArchitectureGraph | None = None,
+    module_graph: TypedArchitectureGraph | None = None,
+    mermaid_diagrams: dict[str, str] | None = None,
 ) -> list[Finding]:
     """Emit transparent summary findings honoring incomplete static-analysis coverage."""
     cov = _resolve_effective_coverage(report, usage_report, coverage)
@@ -826,5 +829,137 @@ def build_intelligence_findings(
                 metadata=arch_meta,
             )
         )
+    if module_graph is not None:
+        mg_meta = module_graph.to_metadata()
+        if mermaid_diagrams:
+            mg_meta["mermaid_diagrams"] = dict(sorted(mermaid_diagrams.items()))
+        direct_mg = sum(1 for e in module_graph.edges if e.provenance.value == "direct")
+        inferred_mg = sum(1 for e in module_graph.edges if e.provenance.value == "inferred")
+        if direct_mg > 0:
+            mg_status = EvidenceStatus.SOURCE_CONFIRMED
+        elif inferred_mg > 0:
+            mg_status = EvidenceStatus.INFERRED
+        elif module_graph.incomplete_analysis or module_graph.unresolved_imports:
+            mg_status = EvidenceStatus.UNKNOWN
+        else:
+            mg_status = EvidenceStatus.NOT_DETECTED if not module_graph.nodes else EvidenceStatus.SOURCE_CONFIRMED
+        findings.append(
+            Finding(
+                id=f"{report.project_id}:intel:module_architecture_graph",
+                title="Module dependency & typed architecture graph",
+                description=(
+                    f"Built typed graph with {len(module_graph.nodes)} node(s), "
+                    f"{len(module_graph.edges)} edge(s) ({direct_mg} direct, "
+                    f"{inferred_mg} inferred, {len(module_graph.unresolved_imports)} unresolved import(s)), "
+                    f"{len(module_graph.cycles)} cycle(s), and "
+                    f"{len(module_graph.layer_violations)} potential layer violation(s). "
+                    "Static analysis only; runtime execution is not verified."
+                ),
+                category="architecture_graph",
+                severity=SeverityLevel.INFO,
+                evidence_status=mg_status,
+                evidence=[
+                    EvidenceItem(
+                        source="module_architecture_graph",
+                        snippet=None,
+                        status=mg_status,
+                        confidence=0.92 if direct_mg > 0 else (0.7 if inferred_mg > 0 else 0.0),
+                        collector="module_graph_builder",
+                        details=mg_meta,
+                    )
+                ],
+                metadata=mg_meta,
+            )
+        )
+        if module_graph.cycles:
+            cycle_dicts = [c.to_dict() for c in module_graph.cycles]
+            runtime_cycles = sum(1 for c in module_graph.cycles if not c.type_checking_only)
+            cyc_status = (
+                EvidenceStatus.SOURCE_CONFIRMED if runtime_cycles > 0 else EvidenceStatus.INFERRED
+            )
+            findings.append(
+                Finding(
+                    id=f"{report.project_id}:intel:circular_dependencies",
+                    title=f"Circular dependencies detected ({len(module_graph.cycles)})",
+                    description=(
+                        f"Detected {len(module_graph.cycles)} circular dependency cycle(s) "
+                        f"({runtime_cycles} non-TYPE_CHECKING). Static import graph evidence only; "
+                        "runtime import failure is not verified."
+                    ),
+                    category="architecture_cycle",
+                    severity=SeverityLevel.LOW if runtime_cycles > 0 else SeverityLevel.INFO,
+                    evidence_status=cyc_status,
+                    evidence=[
+                        EvidenceItem(
+                            source="module_architecture_graph",
+                            snippet=None,
+                            status=cyc_status,
+                            confidence=0.9 if runtime_cycles > 0 else 0.7,
+                            collector="module_graph_builder",
+                            details={"cycles": cycle_dicts, "runtime_verified": False},
+                        )
+                    ],
+                    metadata={
+                        "cycle_count": len(module_graph.cycles),
+                        "runtime_cycle_count": runtime_cycles,
+                        "cycles": cycle_dicts,
+                        "cycles_truncated": module_graph.cycles_truncated,
+                        "runtime_verified": False,
+                    },
+                )
+            )
+        if module_graph.layer_violations:
+            lv_dicts = [lv.to_dict() for lv in module_graph.layer_violations]
+            findings.append(
+                Finding(
+                    id=f"{report.project_id}:intel:layer_violations",
+                    title=f"Potential layer boundary violations ({len(module_graph.layer_violations)})",
+                    description=(
+                        f"Observed {len(module_graph.layer_violations)} potential architectural "
+                        "layer violation(s) from static dependencies. Review before treating as defects."
+                    ),
+                    category="architecture_layer_violation",
+                    severity=SeverityLevel.INFO,
+                    evidence_status=EvidenceStatus.INFERRED,
+                    evidence=[
+                        EvidenceItem(
+                            source="module_architecture_graph",
+                            snippet=None,
+                            status=EvidenceStatus.INFERRED,
+                            confidence=0.75,
+                            collector="module_graph_builder",
+                            details={"violations": lv_dicts, "runtime_verified": False},
+                        )
+                    ],
+                    metadata={
+                        "violation_count": len(module_graph.layer_violations),
+                        "violations": lv_dicts,
+                        "violations_truncated": module_graph.violations_truncated,
+                        "runtime_verified": False,
+                    },
+                )
+            )
+        for pat in module_graph.patterns:
+            findings.append(
+                Finding(
+                    id=f"{report.project_id}:intel:architecture_pattern:{pat.pattern_id}",
+                    title=f"Architecture pattern: {pat.name}",
+                    description=pat.evidence_summary,
+                    category="architecture_pattern",
+                    severity=SeverityLevel.INFO,
+                    evidence_status=pat.verification_status,
+                    evidence=[
+                        EvidenceItem(
+                            source="module_architecture_graph",
+                            snippet=None,
+                            status=pat.verification_status,
+                            confidence=pat.confidence,
+                            collector="module_graph_builder",
+                            details=pat.to_dict(),
+                        )
+                    ],
+                    metadata={**pat.to_dict(), "runtime_verified": False},
+                )
+            )
     findings.extend(_build_dependency_usage_findings(report, usage_report))
     return findings

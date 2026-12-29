@@ -7,6 +7,8 @@ from functools import lru_cache
 from pathlib import Path
 
 from intelligence.architecture.analyzer import summarize_architecture
+from intelligence.architecture.mermaid import render_architecture_diagrams
+from intelligence.architecture.module_graph import build_module_architecture_graph
 from intelligence.architecture.relationships import build_architecture_relationships
 from intelligence.discovery.agents.detector import (
     AgentDetectionDiagnostics,
@@ -89,6 +91,7 @@ def _build_analysis_coverage(
     usage_report: DependencyUsageReport | None,
     *,
     usage_failed: bool,
+    extra_python_parse_errors: int = 0,
 ) -> AnalysisCoverage:
     scanner_error_reasons: Counter[str] = Counter()
     scanner_error_files: list[tuple[str, str]] = []
@@ -129,6 +132,7 @@ def _build_analysis_coverage(
         agent_diag.python_parse_errors,
         api_diag.python_parse_errors,
         db_diag.python_parse_errors,
+        extra_python_parse_errors,
     )
     if usage_report is not None:
         py_parse_errors = max(py_parse_errors, usage_report.files_failed)
@@ -262,6 +266,32 @@ class IntelligenceService:
             databases=databases,
             schema=db_result.schema,
         )
+        has_incomplete_inputs = (
+            bool(scan_result.errors)
+            or usage_failed
+            or agent_result.diagnostics.python_parse_errors > 0
+            or api_result.diagnostics.python_parse_errors > 0
+            or db_result.diagnostics.python_parse_errors > 0
+            or infra_result.diagnostics.infra_parse_errors > 0
+            or test_result.diagnostics.test_parse_errors > 0
+            or api_result.diagnostics.api_spec_parse_errors > 0
+            or db_result.diagnostics.schema_parse_errors > 0
+        )
+        module_graph = build_module_architecture_graph(
+            files=files,
+            deps=deps,
+            usage_report=usage_report,
+            arch_graph=arch_graph,
+            routes=api_result.routes,
+            clients=api_result.clients,
+            databases=databases,
+            schema=db_result.schema,
+            test_matches=test_result.matches,
+            infrastructure=infrastructure,
+            agents=agents,
+            incomplete_analysis=has_incomplete_inputs,
+        )
+        mermaid_diagrams = render_architecture_diagrams(module_graph)
 
         total_lines = sum(f.line_count for f in files)
         summary = summarize_architecture(
@@ -276,6 +306,9 @@ class IntelligenceService:
             rag_components=rag_components,
             infrastructure=infrastructure,
             architecture_flow_count=len(arch_graph.flows),
+            cycle_count=len(module_graph.cycles),
+            layer_violation_count=len(module_graph.layer_violations),
+            pattern_names=tuple(p.name for p in module_graph.patterns),
         )
 
         coverage = _build_analysis_coverage(
@@ -287,6 +320,7 @@ class IntelligenceService:
             test_result.diagnostics,
             usage_report,
             usage_failed=usage_failed,
+            extra_python_parse_errors=module_graph.stats.python_parse_errors,
         )
         report = IntelligenceReport(
             project_id=pid,
@@ -310,6 +344,8 @@ class IntelligenceService:
             usage_report=usage_report,
             coverage=coverage,
             architecture_relationships=arch_graph,
+            module_graph=module_graph,
+            mermaid_diagrams=mermaid_diagrams,
         )
         return report
 
