@@ -23,7 +23,7 @@ from backend.app.models.entities import (
 )
 from shared.enums import AgentStatus, EvidenceStatus
 from shared.exceptions import ResourceNotFoundError
-from shared.schemas import IntelligenceReport, SecurityScanReport
+from shared.schemas import CodeAnalysisReport, IntelligenceReport, SecurityScanReport
 from shared.utilities import wrap_untrusted_content
 
 
@@ -197,6 +197,125 @@ class BackendModuleCoordinator:
         db.refresh(approval)
         db.refresh(deployment)
         return approval, deployment
+
+    def persist_code_analysis_report(
+        self,
+        db: Session,
+        project: Project,
+        report: CodeAnalysisReport,
+        detailed_payload: dict[str, Any],
+    ) -> AnalysisReport:
+        """Persist code analysis report and its findings into AnalysisReport and FindingRecord."""
+        record = AnalysisReport(
+            project_id=project.id,
+            report_type="code_analysis",
+            evidence_status=report.status.value,
+            summary=(
+                f"Analyzed {report.files_analyzed} files; "
+                f"{len(report.symbols)} symbols; "
+                f"{len(report.findings)} findings."
+            ),
+            payload=detailed_payload,
+        )
+        db.add(record)
+        db.flush()
+        for f in report.findings:
+            db.add(
+                FindingRecord(
+                    project_id=project.id,
+                    report_id=record.id,
+                    category=f.category,
+                    severity=f.severity.value,
+                    evidence_status=f.evidence_status.value,
+                    title=f.title[:240],
+                    description=f.description,
+                    file_path=f.file_path,
+                    line_start=f.line_start,
+                    line_end=f.line_end,
+                    recommendation=f.recommendation,
+                    evidence=[item.model_dump(mode="json") for item in f.evidence],
+                )
+            )
+        db.commit()
+        db.refresh(record)
+        return record
+
+    def persist_bug_reproduction_proposal(
+        self,
+        db: Session,
+        *,
+        project_id: str,
+        session_data: dict[str, Any],
+        actor_id: str,
+    ) -> Approval:
+        """Persist a bug reproduction report and pending human-approval record."""
+        session_id = str(session_data["session_id"])
+        repro_status = str(session_data.get("reproduction_status", EvidenceStatus.UNKNOWN.value))
+        report = AnalysisReport(
+            project_id=project_id,
+            report_type="bug_reproduction",
+            evidence_status=repro_status,
+            summary=f"Bug reproduction session {session_id} ({repro_status})",
+            payload={
+                "session_id": session_id,
+                "target_file": session_data.get("target_file"),
+                "reproduced": session_data.get("reproduced", False),
+                "reproduction_status": repro_status,
+                "risk_assessment": session_data.get("risk_assessment", {}),
+            },
+        )
+        db.add(report)
+
+        approval = Approval(
+            project_id=project_id,
+            action_type="bug_patch",
+            status=str(session_data.get("approval_status", "pending")),
+            requested_by=actor_id,
+            details={
+                "session_id": session_id,
+                "target_file": session_data.get("target_file"),
+                "reproduction_status": repro_status,
+                "risk_assessment": session_data.get("risk_assessment", {}),
+                "proposed_diff": session_data.get("proposed_diff", ""),
+            },
+        )
+        db.add(approval)
+        db.commit()
+        db.refresh(approval)
+        return approval
+
+    def record_bug_patch_decision(
+        self,
+        db: Session,
+        *,
+        project_id: str,
+        session_id: str,
+        status_str: str,
+        actor_id: str,
+        details_update: dict[str, Any] | None = None,
+    ) -> Approval | None:
+        """Update the Approval record for a bug reproduction session after apply or rollback."""
+        candidates = (
+            db.query(Approval)
+            .filter(Approval.project_id == project_id, Approval.action_type == "bug_patch")
+            .all()
+        )
+        target = next(
+            (a for a in candidates if (a.details or {}).get("session_id") == session_id),
+            None,
+        )
+        if not target:
+            return None
+        target.status = status_str
+        target.approved_by = actor_id
+        target.decided_at = datetime.now(UTC)
+        if details_update:
+            merged = dict(target.details or {})
+            merged.update(details_update)
+            target.details = merged
+        db.commit()
+        db.refresh(target)
+        return target
 
     async def answer_project_question(
         self,
