@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from backend.app.core.redaction import redact_secrets
 from shared.exceptions import (
     ApprovalRequiredError,
     CodeLensError,
@@ -35,5 +36,5 @@ def register_exception_handlers(app: FastAPI) -> None:
 
         return JSONResponse(
             status_code=status_code,
-            content={"error": {"code": exc.code, "message": exc.message}},
+            content={"error": {"code": exc.code, "message": redact_secrets(exc.message)}},
         )

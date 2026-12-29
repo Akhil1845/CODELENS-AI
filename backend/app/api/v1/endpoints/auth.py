@@ -19,7 +19,7 @@ from backend.app.auth.service import AuthService
 from backend.app.core.config import get_settings
 from backend.app.core.rate_limit import check_rate_limit
 from backend.app.core.security import decode_access_token
-from backend.app.database.session import get_db
+from backend.app.database.session import get_db, get_session_factory
 from backend.app.jobs.redis_client import get_redis_client
 from backend.app.middleware.csrf import ACCESS_COOKIE_NAME, CSRF_COOKIE_NAME
 from backend.app.models.entities import User
@@ -168,10 +168,13 @@ def _deliver_password_reset_email(recipient: str, token: str) -> None:
     query["token"] = token
     reset_url = urlunsplit(parsed_url._replace(query=urlencode(query)))
 
+    db = get_session_factory()()
     try:
-        send_password_reset_email(recipient, reset_url)
+        send_password_reset_email(recipient, reset_url, db=db)
     except (ProviderUnavailableError, smtplib.SMTPException, OSError) as exc:
         _logger.warning("Password reset email delivery failed (%s).", type(exc).__name__)
+    finally:
+        db.close()
 
 
 @router.post(

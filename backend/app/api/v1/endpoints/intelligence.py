@@ -32,3 +32,67 @@ def analyze_project_intelligence(
     report = get_intelligence_service().analyze_project(project.id, workspace)
     _coordinator.persist_intelligence_report(db, project, report)
     return report
+
+
+@router.post("/architecture-graph", response_model=dict)
+def get_architecture_graph(
+    payload: ProjectScopedRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Build an evidence-backed Mermaid architecture diagram and Knowledge Graph."""
+    project = get_accessible_project(db, payload.project_id, current_user)
+    workspace = resolve_project_workspace(project)
+    report = get_intelligence_service().analyze_project(project.id, workspace)
+
+    nodes: list[dict] = [{"id": "project", "label": project.name, "kind": "project", "evidence": "workspace"}]
+    edges: list[dict] = []
+    seen_ids = {"project"}
+
+    for fw in report.frameworks[:8]:
+        nid = f"fw_{fw.name.lower().replace(' ', '_').replace('-', '_')}"
+        if nid not in seen_ids:
+            seen_ids.add(nid)
+            nodes.append({"id": nid, "label": fw.name, "kind": "framework", "evidence": fw.status.value})
+            edges.append({"from": "project", "to": nid, "label": "uses", "status": fw.status.value})
+
+    for db_item in report.databases[:6]:
+        nid = f"db_{db_item.name.lower().replace(' ', '_').replace('-', '_')}"
+        if nid not in seen_ids:
+            seen_ids.add(nid)
+            nodes.append({"id": nid, "label": db_item.name, "kind": "database", "evidence": db_item.status.value})
+            edges.append({"from": "project", "to": nid, "label": "persists_to", "status": db_item.status.value})
+
+    for ep in report.apis[:8]:
+        nid = f"ep_{len(nodes)}"
+        nodes.append({"id": nid, "label": ep.name, "kind": "api", "evidence": ep.status.value})
+        edges.append({"from": "project", "to": nid, "label": "exposes", "status": ep.status.value})
+
+    for llm in report.llms[:4]:
+        nid = f"llm_{llm.name.lower().replace(' ', '_')}"
+        if nid not in seen_ids:
+            seen_ids.add(nid)
+            nodes.append({"id": nid, "label": llm.name, "kind": "llm", "evidence": llm.status.value})
+            edges.append({"from": "project", "to": nid, "label": "invokes", "status": llm.status.value})
+
+    for ag in report.agents[:4]:
+        nid = f"ag_{ag.name.lower().replace(' ', '_')}"
+        if nid not in seen_ids:
+            seen_ids.add(nid)
+            nodes.append({"id": nid, "label": ag.name, "kind": "agent", "evidence": ag.status.value})
+            edges.append({"from": "project", "to": nid, "label": "orchestrates", "status": ag.status.value})
+
+    mermaid_lines = ["flowchart LR"]
+    for n in nodes:
+        safe_label = str(n["label"]).replace('"', "'")
+        mermaid_lines.append(f'  {n["id"]}["{safe_label}"]')
+    for e in edges:
+        mermaid_lines.append(f'  {e["from"]} -->|"{e["label"]} ({e["status"]})"| {e["to"]}')
+
+    return {
+        "project_id": project.id,
+        "mermaid": "\n".join(mermaid_lines),
+        "nodes": nodes,
+        "edges": edges,
+        "evidence_note": "Confirmed nodes/edges are derived from parsed source files and manifests; dependency presence alone does not claim runtime activation.",
+    }

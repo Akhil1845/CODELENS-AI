@@ -60,3 +60,111 @@ def test_sbom_parses_pyproject_and_package_lock(tmp_path: Path) -> None:
     sbom = SecurityQAService().generate_sbom("proj_sbom_lock", tmp_path)
     names = {c["name"] for c in sbom["components"]}
     assert {"httpx", "lucide-react"} <= names
+
+
+def test_bandit_live_and_semgrep_trivy_parsing_and_errors(tmp_path: Path, monkeypatch) -> None:
+    import json
+    import subprocess
+
+    from security_qa.dependencies import scanner as dep_scanner
+    from security_qa.security import static_scanners
+
+    vuln_py = tmp_path / "vuln.py"
+    vuln_py.write_text("import subprocess\nsubprocess.run('echo hi', shell=True)\n", encoding="utf-8")
+
+    # Real Bandit binary in .venv
+    bandit_ok, bandit_findings, bandit_err = static_scanners.run_bandit_scanner("p1", tmp_path)
+    assert bandit_ok is True, f"Bandit failed: {bandit_err}"
+    assert bandit_err is None
+    assert any("Bandit" in f.title for f in bandit_findings)
+
+    # Semgrep JSON parsing
+    monkeypatch.setattr(static_scanners.shutil, "which", lambda _name: "/usr/bin/semgrep")
+    monkeypatch.setattr(
+        static_scanners.subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess(
+            args=["semgrep"],
+            returncode=1,
+            stdout=json.dumps(
+                {
+                    "results": [
+                        {
+                            "check_id": "python.lang.security.audit.eval-detected",
+                            "path": str(vuln_py),
+                            "start": {"line": 1},
+                            "extra": {
+                                "severity": "ERROR",
+                                "message": "Detected eval() usage",
+                                "lines": "eval(x)",
+                            },
+                        }
+                    ]
+                }
+            ),
+            stderr="",
+        ),
+    )
+    sg_ok, sg_findings, sg_err = static_scanners.run_semgrep_scanner("p1", tmp_path)
+    assert sg_ok is True
+    assert sg_err is None
+    assert len(sg_findings) == 1
+    assert "Semgrep" in sg_findings[0].title
+
+    # Semgrep malformed JSON
+    monkeypatch.setattr(
+        static_scanners.subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess(
+            args=["semgrep"], returncode=0, stdout="not-json", stderr=""
+        ),
+    )
+    sg_bad_ok, sg_bad_findings, sg_bad_err = static_scanners.run_semgrep_scanner("p1", tmp_path)
+    assert sg_bad_ok is False
+    assert sg_bad_findings == []
+    assert sg_bad_err is not None
+
+    # Trivy JSON parsing + TimeoutExpired
+    monkeypatch.setattr(dep_scanner.shutil, "which", lambda _name: "/usr/bin/trivy")
+    monkeypatch.setattr(
+        dep_scanner.subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess(
+            args=["trivy"],
+            returncode=0,
+            stdout=json.dumps(
+                {
+                    "Results": [
+                        {
+                            "Target": "requirements.txt",
+                            "Vulnerabilities": [
+                                {
+                                    "VulnerabilityID": "CVE-2024-0001",
+                                    "PkgName": "urllib3",
+                                    "InstalledVersion": "1.26.0",
+                                    "FixedVersion": "2.0.0",
+                                    "Severity": "HIGH",
+                                    "Title": "Example CVE",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            ),
+            stderr="",
+        ),
+    )
+    tr_ok, tr_findings, tr_err = dep_scanner.run_trivy_dependency_scan("p1", tmp_path)
+    assert tr_ok is True
+    assert tr_err is None
+    assert len(tr_findings) == 1
+    assert "CVE-2024-0001" in tr_findings[0].title
+
+    def _timeout(*_a, **_kw):
+        raise subprocess.TimeoutExpired(cmd="trivy", timeout=30)
+
+    monkeypatch.setattr(dep_scanner.subprocess, "run", _timeout)
+    tr_to_ok, tr_to_findings, tr_to_err = dep_scanner.run_trivy_dependency_scan("p1", tmp_path)
+    assert tr_to_ok is False
+    assert tr_to_findings == []
+    assert tr_to_err is not None

@@ -12,10 +12,10 @@ from sqlalchemy.orm import Session
 from backend.app.audit.service import AuditService
 from backend.app.core.config import get_settings
 from backend.app.dependencies.auth import get_accessible_organization, get_accessible_project
-from backend.app.models.entities import ProjectMember, User, VaultCredential
+from backend.app.models.entities import ProjectMember, SystemSmtpCredential, User, VaultCredential
 from backend.app.quotas.service import QuotaService
 from backend.app.vault.crypto import (
-    decrypt_secret,
+    decrypt_with_key_ring,
     encrypt_secret,
     fingerprint_secret,
     mask_secret,
@@ -418,9 +418,13 @@ class VaultService:
         if cred.status != "active":
             raise SecurityBoundaryError(f"Vault credential is {cred.status} and cannot be used.")
 
-        plaintext = decrypt_secret(
+        settings = get_settings()
+        plaintext = decrypt_with_key_ring(
             cred.encrypted_value,
-            master_key=get_settings().vault_master_key,
+            key_version=cred.key_version,
+            active_version=settings.vault_master_key_version,
+            active_master_key=settings.vault_master_key,
+            previous_keys=settings.vault_previous_master_keys,
             aad=f"{cred.id}:{cred.key_version}",
         )
         cred.last_used_at = _utc_now()
@@ -435,3 +439,106 @@ class VaultService:
             details={"credential_type": cred.credential_type, "provider": cred.provider},
         )
         return plaintext
+
+    def test_credential(
+        self,
+        db: Session,
+        *,
+        credential_id: str,
+        user: User,
+    ) -> dict[str, Any]:
+        """Decrypt and validate a stored credential internally without returning plaintext."""
+        plaintext = self.resolve_secret_for_internal_use(
+            db, credential_id=credential_id, user=user
+        )
+        try:
+            valid = bool(plaintext and len(plaintext.strip()) >= 8)
+            cred = db.query(VaultCredential).filter(VaultCredential.id == credential_id).first()
+            return {
+                "id": credential_id,
+                "status": cred.status if cred else "active",
+                "verified": valid,
+                "masked_value": cred.masked_value if cred else "****",
+                "message": "Decryption and format check succeeded." if valid else "Secret is too short.",
+            }
+        finally:
+            plaintext = ""
+
+    def rotate_master_key(
+        self,
+        db: Session,
+        *,
+        admin_user: User,
+        new_master_key: str,
+        new_version: int,
+    ) -> dict[str, int]:
+        """Re-encrypt all active vault & system SMTP records to a new master key version."""
+        if admin_user.role != UserRole.ADMIN.value:
+            raise SecurityBoundaryError("Only platform administrators may rotate the vault master key.")
+        if len(new_master_key) < 32:
+            raise ValidationError("New master key must be at least 32 characters.")
+
+        settings = get_settings()
+        active_creds = db.query(VaultCredential).filter(VaultCredential.status != "revoked").all()
+        smtp_creds = db.query(SystemSmtpCredential).filter(SystemSmtpCredential.status == "active").all()
+
+        reencrypted_vault = 0
+        for cred in active_creds:
+            old_aad = f"{cred.id}:{cred.key_version}"
+            plain = decrypt_with_key_ring(
+                cred.encrypted_value,
+                key_version=cred.key_version,
+                active_version=settings.vault_master_key_version,
+                active_master_key=settings.vault_master_key,
+                previous_keys=settings.vault_previous_master_keys,
+                aad=old_aad,
+            )
+            new_aad = f"{cred.id}:{new_version}"
+            new_enc = encrypt_secret(plain, master_key=new_master_key, aad=new_aad)
+            if decrypt_with_key_ring(
+                new_enc,
+                key_version=new_version,
+                active_version=new_version,
+                active_master_key=new_master_key,
+                aad=new_aad,
+            ) != plain:
+                raise SecurityBoundaryError(f"Verification failed during rotation of {cred.id}.")
+            cred.encrypted_value = new_enc
+            cred.key_version = new_version
+            reencrypted_vault += 1
+
+        reencrypted_smtp = 0
+        for smtp_rec in smtp_creds:
+            old_aad = f"system_smtp:{smtp_rec.id}:{smtp_rec.key_version}"
+            plain = decrypt_with_key_ring(
+                smtp_rec.encrypted_password,
+                key_version=smtp_rec.key_version,
+                active_version=settings.vault_master_key_version,
+                active_master_key=settings.vault_master_key,
+                previous_keys=settings.vault_previous_master_keys,
+                aad=old_aad,
+            )
+            new_aad = f"system_smtp:{smtp_rec.id}:{new_version}"
+            new_enc = encrypt_secret(plain, master_key=new_master_key, aad=new_aad)
+            if decrypt_with_key_ring(
+                new_enc,
+                key_version=new_version,
+                active_version=new_version,
+                active_master_key=new_master_key,
+                aad=new_aad,
+            ) != plain:
+                raise SecurityBoundaryError(f"Verification failed during rotation of {smtp_rec.id}.")
+            smtp_rec.encrypted_password = new_enc
+            smtp_rec.key_version = new_version
+            reencrypted_smtp += 1
+
+        db.commit()
+        self._audit.record(
+            db,
+            action="vault.master_key.rotated",
+            resource_type="vault_master_key",
+            resource_id=f"v{new_version}",
+            actor_id=admin_user.id,
+            details={"vault_records": reencrypted_vault, "smtp_records": reencrypted_smtp},
+        )
+        return {"vault_records": reencrypted_vault, "smtp_records": reencrypted_smtp}

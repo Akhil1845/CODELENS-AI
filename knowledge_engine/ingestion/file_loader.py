@@ -32,6 +32,10 @@ class LoadedFile:
 def detect_file_kind_and_language(path: Path) -> tuple[str, str] | None:
     """Detect whether a file is supported code, config, or documentation."""
     ext = path.suffix.lower()
+    if ext == ".pdf":
+        return "document", "pdf"
+    if ext == ".docx":
+        return "document", "docx"
     if ext in SUPPORTED_CODE_EXTENSIONS:
         return "code", SUPPORTED_CODE_EXTENSIONS[ext]
     if ext in SUPPORTED_CONFIG_EXTENSIONS:

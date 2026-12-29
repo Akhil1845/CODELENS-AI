@@ -31,6 +31,8 @@ class Settings(BaseSettings):
 
     secret_key: str = ""
     vault_master_key: str = ""
+    vault_master_key_version: int = 1
+    vault_previous_master_keys: dict[int, str] = Field(default_factory=dict)
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
     auth_register_rate_limit: int = 30
@@ -120,10 +122,23 @@ class Settings(BaseSettings):
             if self.vault_master_key == self.secret_key:
                 raise ValueError("VAULT_MASTER_KEY must be distinct from SECRET_KEY.")
         else:
+            self.ensure_storage_directories()
             if not self.secret_key:
-                self.secret_key = secrets.token_urlsafe(48)
+                dev_secret_file = self.storage_root / ".secret_dev_key"
+                if dev_secret_file.exists():
+                    self.secret_key = dev_secret_file.read_text(encoding="utf-8").strip()
+                if len(self.secret_key) < 32:
+                    self.secret_key = secrets.token_urlsafe(48)
+                    dev_secret_file.write_text(self.secret_key, encoding="utf-8")
             if not self.vault_master_key:
-                self.vault_master_key = secrets.token_urlsafe(48)
+                dev_vault_file = self.storage_root / ".vault_dev_key"
+                if dev_vault_file.exists():
+                    self.vault_master_key = dev_vault_file.read_text(encoding="utf-8").strip()
+                if len(self.vault_master_key) < 32:
+                    self.vault_master_key = secrets.token_urlsafe(48)
+                    dev_vault_file.write_text(self.vault_master_key, encoding="utf-8")
+        if len(self.vault_master_key) < 32:
+            raise ValueError("VAULT_MASTER_KEY must contain at least 32 characters.")
 
         encrypted_fields = (
             ("mail_password", "MAIL_PASSWORD"),
@@ -142,6 +157,18 @@ class Settings(BaseSettings):
                     decrypt_env_value(raw_val, master_key=self.vault_master_key, key_name=env_name),
                 )
         return self
+
+    @field_validator("vault_previous_master_keys", mode="before")
+    @classmethod
+    def _parse_previous_keys(cls, value: Any) -> dict[int, str]:
+        if not value:
+            return {}
+        if isinstance(value, str):
+            parsed = json.loads(value.strip())
+            return {int(k): str(v) for k, v in parsed.items()}
+        if isinstance(value, dict):
+            return {int(k): str(v) for k, v in value.items()}
+        return {}
 
     @field_validator("cors_origins", mode="before")
     @classmethod

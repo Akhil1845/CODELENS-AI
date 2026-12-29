@@ -2,11 +2,16 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useApp } from '@/stitch/context/AppContext';
 import {
   ApiError,
+  configureSystemSmtp,
   createVaultCredential,
   deleteVaultCredential,
+  fetchSystemSmtpStatus,
   fetchVaultCredentials,
   revokeVaultCredential,
   rotateVaultCredential,
+  testSystemSmtp,
+  testVaultCredential,
+  type SystemSmtpStatus,
 } from '@/stitch/services/api';
 import { VaultCredentialItem } from '@/stitch/types';
 
@@ -38,6 +43,14 @@ export function VaultPage() {
   const [rotatingId, setRotatingId] = useState<string | null>(null);
   const [rotateValue, setRotateValue] = useState('');
 
+  const isAdmin = user?.role === 'admin';
+  const [smtpStatus, setSmtpStatus] = useState<SystemSmtpStatus | null>(null);
+  const [smtpEmail, setSmtpEmail] = useState('');
+  const [smtpPassword, setSmtpPassword] = useState('');
+  const [smtpTestRecipient, setSmtpTestRecipient] = useState('');
+  const [smtpVerifyOnSave, setSmtpVerifyOnSave] = useState(true);
+  const [smtpBusy, setSmtpBusy] = useState(false);
+
   const loadCredentials = useCallback(async () => {
     if (!user) {
       setItems([]);
@@ -59,7 +72,15 @@ export function VaultPage() {
 
   useEffect(() => {
     void loadCredentials();
-  }, [loadCredentials]);
+    if (isAdmin) {
+      void fetchSystemSmtpStatus()
+        .then((s) => {
+          setSmtpStatus(s);
+          if (s.sender_email) setSmtpEmail(s.sender_email);
+        })
+        .catch(() => setSmtpStatus(null));
+    }
+  }, [loadCredentials, isAdmin]);
 
   if (!user) {
     return (
@@ -338,6 +359,20 @@ export function VaultPage() {
                       <div className="inline-flex items-center gap-xs">
                         <button
                           type="button"
+                          onClick={() => {
+                            setError(null);
+                            void testVaultCredential(item.id)
+                              .then((res) => setNotice(`${item.name}: ${res.message}`))
+                              .catch((err) =>
+                                setError(err instanceof Error ? err.message : 'Test failed')
+                              );
+                          }}
+                          className="h-7 px-sm rounded border border-border-strong bg-surface hover:bg-surface-elevated text-xs"
+                        >
+                          Test
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setRotatingId(item.id)}
                           className="h-7 px-sm rounded border border-border-strong bg-surface hover:bg-surface-elevated text-xs"
                         >
@@ -368,6 +403,112 @@ export function VaultPage() {
           </tbody>
         </table>
       </section>
+
+      {isAdmin && (
+        <section className="border border-border rounded bg-surface p-md flex flex-col gap-md">
+          <div className="flex flex-wrap items-center justify-between gap-sm">
+            <div>
+              <h2 className="font-title text-title-md text-on-surface">
+                System Gmail SMTP (Encrypted in PostgreSQL)
+              </h2>
+              <p className="font-body text-body-sm text-on-surface-muted mt-xs">
+                Admin-only encrypted Gmail credential used for Forgot Password emails. Plaintext is never returned.
+              </p>
+            </div>
+            {smtpStatus?.configured && (
+              <span className="px-xs py-0.5 rounded-sm bg-accent-soft text-accent-text font-mono text-xs">
+                {smtpStatus.sender_email} · {smtpStatus.masked_password} · v{smtpStatus.key_version}
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-sm">
+            <input
+              type="email"
+              placeholder="Project Gmail address"
+              value={smtpEmail}
+              onChange={(e) => setSmtpEmail(e.target.value)}
+              className="h-9 px-sm rounded border border-border bg-surface text-sm text-on-surface"
+            />
+            <input
+              type="password"
+              placeholder="New Gmail App Password (16 chars)"
+              value={smtpPassword}
+              onChange={(e) => setSmtpPassword(e.target.value)}
+              className="h-9 px-sm rounded border border-border bg-surface font-mono text-sm text-on-surface"
+            />
+            <input
+              type="email"
+              placeholder="Test recipient (optional)"
+              value={smtpTestRecipient}
+              onChange={(e) => setSmtpTestRecipient(e.target.value)}
+              className="h-9 px-sm rounded border border-border bg-surface text-sm text-on-surface"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-sm">
+            <label className="inline-flex items-center gap-xs text-xs text-on-surface-muted">
+              <input
+                type="checkbox"
+                checked={smtpVerifyOnSave}
+                onChange={(e) => setSmtpVerifyOnSave(e.target.checked)}
+              />
+              Verify Gmail SMTP login before activating replacement
+            </label>
+            <div className="flex items-center gap-xs">
+              <button
+                type="button"
+                disabled={smtpBusy || !smtpEmail.trim() || !smtpPassword.trim()}
+                onClick={() => {
+                  setSmtpBusy(true);
+                  setError(null);
+                  setNotice(null);
+                  void configureSystemSmtp({
+                    sender_email: smtpEmail.trim(),
+                    app_password: smtpPassword,
+                    verify_smtp: smtpVerifyOnSave,
+                    test_recipient: smtpTestRecipient.trim() || undefined,
+                  })
+                    .then((res) => {
+                      setSmtpStatus(res);
+                      setSmtpPassword('');
+                      setNotice('System Gmail SMTP credential encrypted and saved.');
+                    })
+                    .catch((err) =>
+                      setError(err instanceof Error ? err.message : 'Failed to save SMTP config')
+                    )
+                    .finally(() => setSmtpBusy(false));
+                }}
+                className="h-8 px-md rounded bg-accent text-on-accent font-label text-label-sm disabled:opacity-50"
+              >
+                {smtpBusy ? 'Saving...' : 'Save & Encrypt Gmail'}
+              </button>
+              {smtpStatus?.configured && (
+                <button
+                  type="button"
+                  disabled={smtpBusy}
+                  onClick={() => {
+                    setSmtpBusy(true);
+                    setError(null);
+                    setNotice(null);
+                    void testSystemSmtp(smtpTestRecipient.trim() || undefined)
+                      .then((res) =>
+                        setNotice(`SMTP verified for ${res.sender_email}.`)
+                      )
+                      .catch((err) =>
+                        setError(err instanceof Error ? err.message : 'SMTP verification failed')
+                      )
+                      .finally(() => setSmtpBusy(false));
+                  }}
+                  className="h-8 px-md rounded border border-border-strong bg-surface hover:bg-surface-elevated font-label text-label-sm text-on-surface disabled:opacity-50"
+                >
+                  Test SMTP
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
     </>
   );
 }

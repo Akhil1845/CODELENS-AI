@@ -60,6 +60,27 @@ def decrypt_secret(envelope: str, *, master_key: str, aad: str) -> str:
         raise SecurityBoundaryError("Vault credential failed integrity verification.") from exc
 
 
+def decrypt_with_key_ring(
+    envelope: str,
+    *,
+    key_version: int,
+    active_version: int,
+    active_master_key: str,
+    previous_keys: dict[int, str] | None = None,
+    aad: str,
+) -> str:
+    """Decrypt a versioned envelope using active or retained previous master keys."""
+    if key_version == active_version:
+        candidate_key = active_master_key
+    else:
+        candidate_key = (previous_keys or {}).get(key_version) or active_master_key
+    if not candidate_key:
+        raise SecurityBoundaryError(
+            f"No decryption key configured for vault key version {key_version}."
+        )
+    return decrypt_secret(envelope, master_key=candidate_key, aad=aad)
+
+
 def mask_secret(plaintext: str) -> str:
     """Return a non-reversible masked representation of a secret."""
     length = len(plaintext)

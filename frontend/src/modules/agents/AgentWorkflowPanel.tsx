@@ -45,6 +45,43 @@ export function AgentWorkflowPanel({ projectId }: { projectId: string }) {
   const [result, setResult] = useState<AgentRunResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  const [obsExecutions, setObsExecutions] = useState<
+    Array<{
+      id: string;
+      workflow_name: string;
+      status: string;
+      instruction: string;
+      token_source: string;
+      tokens_used: number | null;
+      duration_ms: number | null;
+    }>
+  >([]);
+  const [mcpServers, setMcpServers] = useState<
+    Array<{
+      id: string;
+      name: string;
+      transport: string;
+      endpoint_or_command: string;
+      requires_approval: boolean;
+      approved: boolean;
+    }>
+  >([]);
+  const [mcpName, setMcpName] = useState("");
+  const [mcpEndpoint, setMcpEndpoint] = useState("");
+
+  async function loadObservabilityAndMcp() {
+    setError(null);
+    try {
+      const [obs, servers] = await Promise.all([
+        codelensApi.getAgentObservability(projectId),
+        codelensApi.listMcpServers(),
+      ]);
+      setObsExecutions(obs.executions);
+      setMcpServers(servers);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   const { plan, statuses } = agentStatusesFromEvents(events);
   const finished = plan.filter((aid) => statuses[aid] && !["running", "retrying"].includes(statuses[aid]));
@@ -118,6 +155,13 @@ export function AgentWorkflowPanel({ projectId }: { projectId: string }) {
             className="rounded-lg bg-accent hover:bg-accent-hover disabled:opacity-50 px-4 py-1.5 font-semibold text-on-accent"
           >
             {running ? "Running..." : "Run Agents"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadObservabilityAndMcp()}
+            className="rounded-lg border border-border-strong bg-surface hover:bg-surface-elevated px-3 py-1.5 font-medium text-on-surface"
+          >
+            Observability &amp; MCP
           </button>
         </div>
       </div>
@@ -197,6 +241,78 @@ export function AgentWorkflowPanel({ projectId }: { projectId: string }) {
               required: <span className="font-mono">{action.files.join(", ")}</span>
             </div>
           ))}
+        </div>
+      )}
+
+      {(obsExecutions.length > 0 || mcpServers.length > 0 || mcpName !== "") && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-2 border-t border-border">
+          <div className="rounded border border-border bg-canvas p-3 space-y-2">
+            <div className="font-semibold text-on-surface">
+              Execution History ({obsExecutions.length})
+            </div>
+            {obsExecutions.length === 0 ? (
+              <p className="text-on-surface-muted">No persisted executions yet.</p>
+            ) : (
+              <ul className="space-y-1">
+                {obsExecutions.slice(0, 6).map((ex) => (
+                  <li key={ex.id} className="flex justify-between gap-2 text-on-surface">
+                    <span className="truncate font-mono">{ex.workflow_name}</span>
+                    <span className="text-on-surface-muted">
+                      {ex.status} · {ex.tokens_used ?? 0} tok ({ex.token_source})
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div className="rounded border border-border bg-canvas p-3 space-y-2">
+            <div className="font-semibold text-on-surface">
+              MCP Servers ({mcpServers.length})
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                placeholder="MCP name"
+                value={mcpName}
+                onChange={(e) => setMcpName(e.target.value)}
+                className="h-7 px-2 rounded border border-border bg-surface text-on-surface w-28"
+              />
+              <input
+                type="text"
+                placeholder="Command or URL"
+                value={mcpEndpoint}
+                onChange={(e) => setMcpEndpoint(e.target.value)}
+                className="h-7 px-2 rounded border border-border bg-surface text-on-surface flex-1"
+              />
+              <button
+                type="button"
+                disabled={!mcpName.trim() || !mcpEndpoint.trim()}
+                onClick={() => {
+                  void codelensApi
+                    .registerMcpServer({
+                      name: mcpName.trim(),
+                      transport: "stdio",
+                      endpoint_or_command: mcpEndpoint.trim(),
+                      requires_approval: true,
+                    })
+                    .then(() => {
+                      setMcpName("");
+                      setMcpEndpoint("");
+                      return loadObservabilityAndMcp();
+                    });
+                }}
+                className="h-7 px-2 rounded bg-accent text-on-accent disabled:opacity-50"
+              >
+                Register
+              </button>
+            </div>
+            {mcpServers.map((s) => (
+              <div key={s.id} className="flex justify-between font-mono text-on-surface-muted">
+                <span>{s.name} ({s.transport})</span>
+                <span>{s.requires_approval ? "approval-gated" : "open"}</span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

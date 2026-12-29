@@ -9,6 +9,11 @@ from code_engine.analyzer.static_analyzer import analyze_workspace_code
 from code_engine.debugger.reproducer import reproduce_bug_in_sandbox
 from code_engine.debugger.trace_parser import parse_stack_trace
 from code_engine.execution.executor import CodeExecutor
+from code_engine.traces.compiled_tracer import (
+    build_c_or_cpp_trace_harness,
+    build_java_trace_harness,
+    parse_compiled_trace_stderr,
+)
 from code_engine.traces.js_tracer import build_js_trace_harness, is_js_trace_language
 from code_engine.traces.python_tracer import build_trace_harness, parse_trace_output
 from shared.enums import EvidenceStatus
@@ -61,6 +66,14 @@ class CodeEngineService:
         elif is_js_trace_language(lang_key):
             harness_code = build_js_trace_harness(request.code, max_steps=max_steps)
             exec_lang = "javascript"
+        elif lang_key == "java":
+            harness_code = build_java_trace_harness(request.code, max_steps=max_steps)
+            exec_lang = "java"
+        elif lang_key in {"c", "cpp", "c++"}:
+            harness_code = build_c_or_cpp_trace_harness(
+                request.code, cpp=lang_key in {"cpp", "c++"}, max_steps=max_steps
+            )
+            exec_lang = "cpp" if lang_key in {"cpp", "c++"} else "c"
         else:
             return {
                 "project_id": request.project_id,
@@ -68,7 +81,7 @@ class CodeEngineService:
                 "status": EvidenceStatus.NOT_IMPLEMENTED.value,
                 "steps": [],
                 "stdout": "",
-                "error": f"Step-by-step tracing is implemented for Python and JavaScript; '{request.language}' supports full sandbox execution only.",
+                "error": f"Step-by-step tracing is not implemented for '{request.language}'.",
             }
 
         harness_req = ExecutionRequest(
@@ -88,6 +101,16 @@ class CodeEngineService:
                 "steps": [],
                 "stdout": exec_result.stdout,
                 "error": exec_result.error_message or exec_result.stderr,
+            }
+        if exec_lang in {"java", "c", "cpp"}:
+            steps, clean_err = parse_compiled_trace_stderr(exec_result.stderr)
+            return {
+                "project_id": request.project_id,
+                "executed": True,
+                "status": EvidenceStatus.RUNTIME_VERIFIED.value,
+                "steps": steps,
+                "stdout": exec_result.stdout,
+                "error": clean_err or None,
             }
         parsed = parse_trace_output(exec_result.stdout)
         return {

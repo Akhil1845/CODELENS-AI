@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Response
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.app.database.session import get_db
@@ -15,9 +16,100 @@ from backend.app.schemas.api import (
     VaultCredentialRotateRequest,
 )
 from backend.app.vault.service import VaultService
+from backend.app.vault.system_smtp import SystemSmtpService
 
 router = APIRouter(prefix="/vault", tags=["Credential Vault"])
 _vault_service = VaultService()
+_system_smtp_service = SystemSmtpService()
+
+
+class SystemSmtpConfigRequest(BaseModel):
+    sender_email: str
+    app_password: str = Field(min_length=1)
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = Field(default=465, ge=1, le=65535)
+    use_ssl: bool = True
+    use_starttls: bool = False
+    verify_smtp: bool = False
+    test_recipient: str | None = None
+
+
+class SystemSmtpTestRequest(BaseModel):
+    test_recipient: str | None = None
+
+
+@router.get("/system/smtp")
+def get_system_smtp_status(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    rec = _system_smtp_service.get_status(db, admin_user=current_user)
+    if not rec:
+        return {"configured": False, "provider": "gmail", "status": "not_configured"}
+    return {
+        "configured": True,
+        "id": rec.id,
+        "provider": rec.provider,
+        "sender_email": rec.sender_email,
+        "smtp_host": rec.smtp_host,
+        "smtp_port": rec.smtp_port,
+        "use_ssl": rec.use_ssl,
+        "use_starttls": rec.use_starttls,
+        "masked_password": rec.masked_password,
+        "key_version": rec.key_version,
+        "status": rec.status,
+        "last_verified_at": rec.last_verified_at,
+        "last_rotated_at": rec.last_rotated_at,
+    }
+
+
+@router.put("/system/smtp")
+def configure_system_smtp(
+    payload: SystemSmtpConfigRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    rec = _system_smtp_service.configure_or_rotate(
+        db,
+        admin_user=current_user,
+        sender_email=payload.sender_email,
+        app_password=payload.app_password,
+        smtp_host=payload.smtp_host,
+        smtp_port=payload.smtp_port,
+        use_ssl=payload.use_ssl,
+        use_starttls=payload.use_starttls,
+        verify_smtp=payload.verify_smtp,
+        test_recipient=payload.test_recipient,
+    )
+    return {
+        "configured": True,
+        "id": rec.id,
+        "provider": rec.provider,
+        "sender_email": rec.sender_email,
+        "masked_password": rec.masked_password,
+        "key_version": rec.key_version,
+        "status": rec.status,
+        "last_verified_at": rec.last_verified_at,
+        "last_rotated_at": rec.last_rotated_at,
+    }
+
+
+@router.post("/system/smtp/test")
+def test_system_smtp(
+    payload: SystemSmtpTestRequest | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    rec = _system_smtp_service.test_connection(
+        db,
+        admin_user=current_user,
+        test_recipient=payload.test_recipient if payload else None,
+    )
+    return {
+        "verified": True,
+        "sender_email": rec.sender_email,
+        "last_verified_at": rec.last_verified_at,
+    }
 
 
 @router.post("", response_model=VaultCredentialResponse, status_code=201)
@@ -105,6 +197,15 @@ def revoke_credential(
         reason=payload.reason if payload else None,
     )
     return VaultCredentialResponse.model_validate(cred)
+
+
+@router.post("/{credential_id}/test")
+def test_credential(
+    credential_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    return _vault_service.test_credential(db, credential_id=credential_id, user=current_user)
 
 
 @router.delete("/{credential_id}", status_code=204)

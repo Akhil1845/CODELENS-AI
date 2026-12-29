@@ -509,3 +509,105 @@ async def run_browser_automation_test(
         },
     )
     return {"project_id": project.id, **result}
+
+
+_CLOUD_PROVIDER_URLS: dict[str, str] = {
+    "vercel": "https://api.vercel.com/v2/user",
+    "render": "https://api.render.com/v1/services?limit=1",
+    "railway": "https://backboard.railway.app/graphql/v2",
+    "neon": "https://console.neon.tech/api/v2/projects?limit=1",
+    "supabase": "https://api.supabase.com/v1/projects",
+}
+
+
+class CloudDeployRequest(BaseModel):
+    project_id: str
+    provider: Literal["vercel", "render", "railway", "neon", "supabase"]
+    environment: str = Field(default="production", max_length=40)
+    approved: bool = False
+    credential_id: str | None = None
+
+
+@router.post("/cloud/deploy", response_model=dict)
+async def deploy_to_cloud_provider(
+    payload: CloudDeployRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Approval-gated, Vault-backed cloud deployment verification for Vercel/Render/Railway/Neon/Supabase."""
+    import httpx
+
+    from backend.app.vault.service import VaultService
+
+    project = get_accessible_project(db, payload.project_id, current_user, require_write=True)
+    if not payload.approved:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Explicit approval (approved=true) is required before contacting {payload.provider}.",
+        )
+
+    vault = VaultService()
+    creds = vault.list_credentials(db, user=current_user, status="active")
+    matched = next(
+        (
+            c
+            for c in creds
+            if (payload.credential_id and c.id == payload.credential_id)
+            or (c.provider and c.provider.lower() == payload.provider)
+        ),
+        None,
+    )
+    if not matched:
+        return {
+            "project_id": project.id,
+            "provider": payload.provider,
+            "deployed": False,
+            "status": "missing_credential",
+            "setup_instructions": (
+                f"Store your {payload.provider.title()} API token in Credential Vault "
+                f"(provider='{payload.provider}') before deploying."
+            ),
+        }
+
+    token = vault.resolve_secret_for_internal_use(db, credential_id=matched.id, user=current_user)
+    url = _CLOUD_PROVIDER_URLS[payload.provider]
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            if payload.provider == "railway":
+                resp = await client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                    json={"query": "{ me { id } }"},
+                )
+            else:
+                resp = await client.get(url, headers={"Authorization": f"Bearer {token}"})
+        verified = 200 <= resp.status_code < 300
+        _record_audit(
+            db,
+            project_id=project.id,
+            actor_id=current_user.email,
+            action="deployment.cloud.verify",
+            resource_type="project",
+            resource_id=project.id,
+            details={"provider": payload.provider, "http_status": resp.status_code, "verified": verified},
+        )
+        return {
+            "project_id": project.id,
+            "provider": payload.provider,
+            "environment": payload.environment,
+            "deployed": False,
+            "provider_verified": verified,
+            "provider_http_status": resp.status_code,
+            "status": "provider_ready" if verified else "provider_auth_failed",
+        }
+    except Exception as exc:
+        return {
+            "project_id": project.id,
+            "provider": payload.provider,
+            "deployed": False,
+            "provider_verified": False,
+            "status": "provider_unreachable",
+            "error": type(exc).__name__,
+        }
+    finally:
+        token = ""

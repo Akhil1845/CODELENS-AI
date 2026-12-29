@@ -11,6 +11,16 @@ export function RagChatbotPanel({ projectId }: { projectId: string }) {
   const indexMutation = useMutation({
     mutationFn: () => codelensApi.ingestKnowledge(projectId),
   });
+  const ollamaMutation = useMutation({
+    mutationFn: () => codelensApi.listOllamaModels(),
+  });
+  const memoryMutation = useMutation({
+    mutationFn: () => codelensApi.inspectProjectMemory(projectId),
+  });
+  const clearMemoryMutation = useMutation({
+    mutationFn: () => codelensApi.clearProjectMemory(projectId),
+    onSuccess: () => memoryMutation.mutate(),
+  });
 
   const askMutation = useMutation({
     mutationFn: (q: string) => codelensApi.askChat({ project_id: projectId, question: q }),
@@ -35,14 +45,84 @@ export function RagChatbotPanel({ projectId }: { projectId: string }) {
             Retrieves project chunks strictly filtered by project_id and returns source citations.
           </p>
         </div>
-        <button
-          onClick={() => indexMutation.mutate()}
-          disabled={indexMutation.isPending}
-          className="rounded-lg border border-slate-700 bg-surface-950 hover:bg-surface-800 px-3 py-1.5 text-xs font-medium text-slate-200"
-        >
-          {indexMutation.isPending ? "Indexing..." : "Index / Refresh RAG"}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => ollamaMutation.mutate()}
+            disabled={ollamaMutation.isPending}
+            className="rounded-lg border border-border-strong bg-surface hover:bg-surface-elevated px-3 py-1.5 text-xs font-medium text-on-surface"
+          >
+            {ollamaMutation.isPending ? "Checking Ollama..." : "Ollama Models"}
+          </button>
+          <button
+            type="button"
+            onClick={() => memoryMutation.mutate()}
+            disabled={memoryMutation.isPending}
+            className="rounded-lg border border-border-strong bg-surface hover:bg-surface-elevated px-3 py-1.5 text-xs font-medium text-on-surface"
+          >
+            {memoryMutation.isPending ? "Loading Memory..." : "Inspect Memory"}
+          </button>
+          <button
+            onClick={() => indexMutation.mutate()}
+            disabled={indexMutation.isPending}
+            className="rounded-lg border border-border-strong bg-surface hover:bg-surface-elevated px-3 py-1.5 text-xs font-medium text-on-surface"
+          >
+            {indexMutation.isPending ? "Indexing..." : "Index / Refresh RAG"}
+          </button>
+        </div>
       </div>
+
+      {ollamaMutation.data && (
+        <div className="rounded border border-border bg-canvas p-3 text-xs space-y-1.5">
+          <div className="font-semibold text-on-surface">
+            Ollama ({ollamaMutation.data.base_url}):{" "}
+            {ollamaMutation.data.online ? "Online" : "Offline"}
+          </div>
+          {ollamaMutation.data.error ? (
+            <p className="text-status-warning-text">{ollamaMutation.data.error}</p>
+          ) : ollamaMutation.data.models.length === 0 ? (
+            <p className="text-on-surface-muted">No Ollama models installed.</p>
+          ) : (
+            <ul className="flex flex-wrap gap-1.5 font-mono">
+              {ollamaMutation.data.models.map((m) => (
+                <li key={m.name} className="px-2 py-0.5 rounded border border-border bg-surface text-on-surface">
+                  {m.name}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {memoryMutation.data && (
+        <div className="rounded border border-border bg-canvas p-3 text-xs space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-on-surface">
+              Project Memory ({memoryMutation.data.count} entries)
+            </span>
+            {memoryMutation.data.count > 0 && (
+              <button
+                type="button"
+                onClick={() => clearMemoryMutation.mutate()}
+                className="text-status-error-text hover:underline"
+              >
+                Clear Memory
+              </button>
+            )}
+          </div>
+          {memoryMutation.data.entries.length === 0 ? (
+            <p className="text-on-surface-muted">No stored agent memory for this project.</p>
+          ) : (
+            <ul className="space-y-1">
+              {memoryMutation.data.entries.slice(0, 8).map((entry, idx) => (
+                <li key={idx} className="font-mono text-on-surface-muted truncate">
+                  {JSON.stringify(entry)}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {indexMutation.data && (
         <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded p-2">

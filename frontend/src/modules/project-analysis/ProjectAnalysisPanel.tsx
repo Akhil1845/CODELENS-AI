@@ -6,26 +6,57 @@ export function ProjectAnalysisPanel({ projectId }: { projectId: string }) {
   const mutation = useMutation({
     mutationFn: () => codelensApi.analyzeIntelligence(projectId),
   });
+  const graphMutation = useMutation({
+    mutationFn: () => codelensApi.getArchitectureGraph(projectId),
+  });
 
   const report = mutation.data;
+  const graph = graphMutation.data;
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-base font-semibold">Evidence-Backed Project Intelligence</h3>
-          <p className="text-xs text-slate-400">
+          <h3 className="font-title text-title-md text-on-surface">
+            Evidence-Backed Project Intelligence
+          </h3>
+          <p className="font-body text-body-sm text-on-surface-muted">
             Detects languages, frameworks, APIs, databases, LLMs, AI agents, and RAG pipelines.
           </p>
         </div>
-        <button
-          onClick={() => mutation.mutate()}
-          disabled={mutation.isPending}
-          className="rounded-lg bg-brand-500 hover:bg-brand-600 disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-slate-950"
-        >
-          {mutation.isPending ? "Analyzing..." : "Run Intelligence Scan"}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => graphMutation.mutate()}
+            disabled={graphMutation.isPending}
+            className="h-8 px-3 rounded border border-border-strong bg-surface hover:bg-surface-elevated disabled:opacity-50 font-label text-label-sm text-on-surface"
+          >
+            {graphMutation.isPending ? "Building Graph..." : "Architecture Graph"}
+          </button>
+          <button
+            type="button"
+            onClick={() => mutation.mutate()}
+            disabled={mutation.isPending}
+            className="h-8 px-3 rounded bg-accent hover:bg-accent-hover disabled:opacity-50 font-label text-label-sm text-on-accent"
+          >
+            {mutation.isPending ? "Analyzing..." : "Run Intelligence Scan"}
+          </button>
+        </div>
       </div>
+
+      {graph && (
+        <div className="rounded border border-border bg-canvas p-3 space-y-2 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-title text-title-sm text-on-surface">
+              Architecture &amp; Knowledge Graph ({graph.nodes.length} nodes, {graph.edges.length} edges)
+            </span>
+          </div>
+          <p className="text-on-surface-muted">{graph.evidence_note}</p>
+          <pre className="p-2.5 rounded border border-border bg-code font-mono text-mono-sm text-on-surface overflow-x-auto">
+            <code>{graph.mermaid}</code>
+          </pre>
+        </div>
+      )}
 
       {mutation.isError && (
         <p className="text-xs text-rose-400">Analysis request failed. Verify backend connection.</p>

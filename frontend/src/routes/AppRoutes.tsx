@@ -1,24 +1,54 @@
+import { Suspense, lazy } from "react";
 import { Outlet, Route, Routes } from "react-router-dom";
 import { AppProvider } from "@/stitch/context/AppContext";
 import { AppLayout as StitchAppLayout } from "@/stitch/components/AppLayout";
 import { AuthDialog } from "@/stitch/components/AuthDialog";
-import { AgentsPage } from "@/pages/AgentsPage";
-import { ApprovalsPage } from "@/pages/ApprovalsPage";
-import { DashboardPage } from "@/pages/DashboardPage";
-import { GeneratorPage } from "@/pages/GeneratorPage";
 import { LandingPage } from "@/pages/LandingPage";
-import { OrganizationsPage } from "@/pages/OrganizationsPage";
-import { ProfilePage } from "@/pages/ProfilePage";
-import { ProjectsPage } from "@/pages/ProjectsPage";
-import { ResetPasswordPage } from "@/pages/ResetPasswordPage";
-import { SettingsPage } from "@/pages/SettingsPage";
-import { VaultPage } from "@/pages/VaultPage";
-import { ProjectWorkspacePage } from "@/pages/ProjectWorkspacePage";
+
+const AgentsPage = lazy(() => import("@/pages/AgentsPage").then((m) => ({ default: m.AgentsPage })));
+const ApprovalsPage = lazy(() =>
+  import("@/pages/ApprovalsPage").then((m) => ({ default: m.ApprovalsPage }))
+);
+const DashboardPage = lazy(() =>
+  import("@/pages/DashboardPage").then((m) => ({ default: m.DashboardPage }))
+);
+const GeneratorPage = lazy(() =>
+  import("@/pages/GeneratorPage").then((m) => ({ default: m.GeneratorPage }))
+);
+const OrganizationsPage = lazy(() =>
+  import("@/pages/OrganizationsPage").then((m) => ({ default: m.OrganizationsPage }))
+);
+const ProfilePage = lazy(() =>
+  import("@/pages/ProfilePage").then((m) => ({ default: m.ProfilePage }))
+);
+const ProjectsPage = lazy(() =>
+  import("@/pages/ProjectsPage").then((m) => ({ default: m.ProjectsPage }))
+);
+const ProjectWorkspacePage = lazy(() =>
+  import("@/pages/ProjectWorkspacePage").then((m) => ({ default: m.ProjectWorkspacePage }))
+);
+const ResetPasswordPage = lazy(() =>
+  import("@/pages/ResetPasswordPage").then((m) => ({ default: m.ResetPasswordPage }))
+);
+const SettingsPage = lazy(() =>
+  import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
+);
+const VaultPage = lazy(() => import("@/pages/VaultPage").then((m) => ({ default: m.VaultPage })));
+
+function RouteFallback() {
+  return (
+    <div className="p-lg font-body text-body-sm text-on-surface-muted">
+      Loading workspace view...
+    </div>
+  );
+}
 
 function StitchRoot() {
   return (
     <AppProvider>
-      <Outlet />
+      <Suspense fallback={<RouteFallback />}>
+        <Outlet />
+      </Suspense>
       <AuthDialog />
     </AppProvider>
   );
@@ -27,7 +57,9 @@ function StitchRoot() {
 function StitchShell() {
   return (
     <StitchAppLayout>
-      <Outlet />
+      <Suspense fallback={<RouteFallback />}>
+        <Outlet />
+      </Suspense>
     </StitchAppLayout>
   );
 }

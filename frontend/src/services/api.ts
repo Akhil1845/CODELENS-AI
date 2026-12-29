@@ -417,6 +417,83 @@ export const codelensApi = {
     );
     return data;
   },
+
+  getArchitectureGraph: async (projectId: string) => {
+    const { data } = await apiClient.post<{
+      project_id: string;
+      mermaid: string;
+      nodes: Array<{ id: string; label: string; kind: string; evidence: string }>;
+      edges: Array<{ from: string; to: string; label: string; status: string }>;
+      evidence_note: string;
+    }>("/intelligence/architecture-graph", { project_id: projectId });
+    return data;
+  },
+
+  listOllamaModels: async () => {
+    const { data } = await apiClient.get<{
+      online: boolean;
+      base_url: string;
+      models: Array<{ name: string; size_bytes: number }>;
+      error: string | null;
+    }>("/knowledge/ollama/models");
+    return data;
+  },
+
+  inspectProjectMemory: async (projectId: string) => {
+    const { data } = await apiClient.get<{
+      project_id: string;
+      entries: Array<Record<string, unknown>>;
+      count: number;
+    }>(`/knowledge/memory/${encodeURIComponent(projectId)}`);
+    return data;
+  },
+
+  clearProjectMemory: async (projectId: string) => {
+    const { data } = await apiClient.delete(`/knowledge/memory/${encodeURIComponent(projectId)}`);
+    return data;
+  },
+
+  getAgentObservability: async (projectId: string) => {
+    const { data } = await apiClient.get<{
+      project_id: string;
+      executions: Array<{
+        id: string;
+        workflow_name: string;
+        status: string;
+        instruction: string;
+        token_source: string;
+        tokens_used: number | null;
+        duration_ms: number | null;
+        created_at: string | null;
+      }>;
+      total: number;
+    }>(`/agents/observability/${encodeURIComponent(projectId)}`);
+    return data;
+  },
+
+  listMcpServers: async () => {
+    const { data } = await apiClient.get<
+      Array<{
+        id: string;
+        name: string;
+        transport: string;
+        endpoint_or_command: string;
+        requires_approval: boolean;
+        approved: boolean;
+      }>
+    >("/agents/mcp/servers");
+    return data;
+  },
+
+  registerMcpServer: async (payload: {
+    name: string;
+    transport: string;
+    endpoint_or_command: string;
+    requires_approval?: boolean;
+  }) => {
+    const { data } = await apiClient.post("/agents/mcp/servers", payload);
+    return data;
+  },
 };
 
 export interface SseMessage {

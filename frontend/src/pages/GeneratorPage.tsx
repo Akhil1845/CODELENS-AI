@@ -214,7 +214,7 @@ export function GeneratorPage() {
       </div>
 
       {mode === 'ui' ? (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-md">
+        <div className="flex flex-col gap-md">
           <div className="border border-border rounded bg-surface p-md flex flex-col gap-md">
             <div className="flex flex-col gap-xs">
               <label htmlFor="gen-ui-name" className="font-label text-label-sm text-on-surface">
@@ -285,7 +285,7 @@ export function GeneratorPage() {
           </div>
         </div>
       ) : mode === 'project' ? (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-md">
+        <div className="flex flex-col gap-md">
           <div className="border border-border rounded bg-surface p-md flex flex-col gap-md">
             <div className="flex flex-col gap-xs">
               <label htmlFor="gen-new-name" className="font-label text-label-sm text-on-surface">
@@ -429,7 +429,7 @@ export function GeneratorPage() {
         />
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-md">
+      <div className="flex flex-col gap-md">
         <div className="border border-border rounded bg-surface p-md flex flex-col gap-md">
           <div className="flex flex-col gap-xs">
             <label htmlFor="gen-project" className="font-label text-label-sm text-on-surface">

@@ -576,3 +576,31 @@ class SsoProviderConfig(Base):
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+
+
+class SystemSmtpCredential(Base):
+    """System-owned encrypted SMTP credential (isolated from user/org vault records)."""
+
+    __tablename__ = "system_smtp_credentials"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    provider: Mapped[str] = mapped_column(String(64), default="gmail", nullable=False, index=True)
+    sender_email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    smtp_host: Mapped[str] = mapped_column(String(255), default="smtp.gmail.com", nullable=False)
+    smtp_port: Mapped[int] = mapped_column(Integer, default=465, nullable=False)
+    use_ssl: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    use_starttls: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    encrypted_password: Mapped[str] = mapped_column(Text, nullable=False)
+    masked_password: Mapped[str] = mapped_column(String(64), nullable=False)
+    secret_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    key_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", index=True, nullable=False)
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_rotated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_by: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utc_now, onupdate=_utc_now
+    )

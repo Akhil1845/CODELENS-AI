@@ -45,6 +45,8 @@ pnpm-debug.log*
 *.pem
 *.key
 *.crt
+storage/.secret_dev_key
+storage/.vault_dev_key
 
 # Local Storage & Databases
 *.db

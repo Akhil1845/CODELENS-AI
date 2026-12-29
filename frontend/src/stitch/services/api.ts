@@ -711,6 +711,51 @@ export async function deleteVaultCredential(credentialId: string): Promise<void>
   }
 }
 
+export async function testVaultCredential(
+  credentialId: string
+): Promise<{ id: string; status: string; verified: boolean; masked_value: string; message: string }> {
+  return requestJson(`/vault/${encodeURIComponent(credentialId)}/test`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export interface SystemSmtpStatus {
+  configured: boolean;
+  provider: string;
+  status: string;
+  sender_email?: string;
+  masked_password?: string;
+  key_version?: number;
+  last_verified_at?: string | null;
+  last_rotated_at?: string | null;
+}
+
+export async function fetchSystemSmtpStatus(): Promise<SystemSmtpStatus> {
+  return requestJson<SystemSmtpStatus>('/vault/system/smtp');
+}
+
+export async function configureSystemSmtp(payload: {
+  sender_email: string;
+  app_password: string;
+  verify_smtp?: boolean;
+  test_recipient?: string;
+}): Promise<SystemSmtpStatus> {
+  return requestJson<SystemSmtpStatus>('/vault/system/smtp', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function testSystemSmtp(
+  testRecipient?: string
+): Promise<{ verified: boolean; sender_email: string; last_verified_at?: string | null }> {
+  return requestJson('/vault/system/smtp/test', {
+    method: 'POST',
+    body: JSON.stringify(testRecipient ? { test_recipient: testRecipient } : {}),
+  });
+}
+
 function mapApproval(item: Record<string, unknown>): ApprovalItem {
   return {
     id: String(item.id ?? ''),
@@ -836,6 +881,61 @@ export async function triggerAgentRun(
     id: agentId,
     status: typeof data.status === 'string' ? data.status : 'Active',
     lastRun: new Date().toLocaleTimeString(),
+  };
+}
+
+export async function triggerAllAgentsRun(
+  agentIds: string[],
+  projectId?: string
+): Promise<Record<string, AgentRuntimeItem>> {
+  if (!projectId) {
+    throw new ApiError('Import or select a project before running agents.', 'http', 400);
+  }
+  const data = await requestJson<Record<string, unknown>>('/agents/run', {
+    method: 'POST',
+    body: JSON.stringify({
+      project_id: projectId,
+      instruction: `Run ${agentIds.length} workspace agents`,
+      agents: agentIds,
+    }),
+  });
+  const now = new Date().toLocaleTimeString();
+  const outputs =
+    data && typeof data === 'object' && data.agent_outputs && typeof data.agent_outputs === 'object'
+      ? (data.agent_outputs as Record<string, Record<string, unknown>>)
+      : {};
+  const result: Record<string, AgentRuntimeItem> = {};
+  for (const id of agentIds) {
+    const out = outputs[id];
+    result[id] = {
+      id,
+      status:
+        out && typeof out.status === 'string'
+          ? out.status
+          : typeof data?.status === 'string'
+            ? data.status
+            : 'completed',
+      lastRun: now,
+    };
+  }
+  return result;
+}
+
+export async function registerCustomAgent(payload: {
+  name: string;
+  description: string;
+  capabilities?: string[];
+}): Promise<AgentRuntimeItem> {
+  const data = await requestJson<Record<string, unknown>>('/agents/registry', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    id: String(data.agent_id ?? ''),
+    name: typeof data.name === 'string' ? data.name : String(data.agent_id ?? ''),
+    description: typeof data.description === 'string' ? data.description : undefined,
+    scope: typeof data.owner_module === 'string' ? data.owner_module : undefined,
+    status: 'Idle',
   };
 }
 
