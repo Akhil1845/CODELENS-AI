@@ -83,7 +83,7 @@ describe("Stitch Auth & Profile Pages", () => {
         </QueryClientProvider>
       ));
     });
-    expect(screen.getByText("Projects")).toBeInTheDocument();
+    expect(screen.getByText("Project / Audit")).toBeInTheDocument();
 
     await act(async () => {
       rerender(

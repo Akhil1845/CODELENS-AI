@@ -1,13 +1,13 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { ChevronsUpDown, LogIn, LogOut, Menu, Moon, Search, Sun, X } from 'lucide-react';
+import { ChevronsUpDown, LogIn, LogOut, Menu, Moon, PanelLeftClose, Search, Sun, X } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { SearchDialog } from './SearchDialog';
 import { ImportProjectDialog } from './ImportProjectDialog';
 
 const navItems = [
   { label: 'Dashboard', to: '/dashboard' },
-  { label: 'Projects', to: '/projects' },
+  { label: 'Project/Audit', to: '/projects' },
   { label: 'Generator', to: '/generator' },
   { label: 'Agents', to: '/agents' },
   { label: 'Organizations', to: '/organizations' },
@@ -19,7 +19,7 @@ const navItems = [
 
 const routeLabelMap: Record<string, string> = {
   '/dashboard': 'Dashboard',
-  '/projects': 'Projects',
+  '/projects': 'Project/Audit',
   '/generator': 'Generator',
   '/agents': 'Agents',
   '/organizations': 'Organizations',
@@ -34,6 +34,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
   const currentTitle = routeLabelMap[location.pathname] ?? 'Dashboard';
   const accountContainerRef = useRef<HTMLDivElement>(null);
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
 
   const {
     user,
@@ -235,12 +236,16 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-screen w-full bg-canvas text-on-surface">
-      {/* Desktop 220px Sidebar */}
+      {/* Desktop Slide-Open Sidebar */}
       <aside
         aria-label="Primary navigation"
-        className="hidden lg:flex flex-col w-[220px] min-w-[220px] min-h-screen bg-sidebar border-r border-border shrink-0 relative z-20"
+        className={`hidden lg:flex flex-col min-h-screen bg-sidebar shrink-0 relative z-20 transition-all duration-200 overflow-hidden ${
+          desktopSidebarOpen
+            ? 'w-[220px] min-w-[220px] border-r border-border'
+            : 'w-0 min-w-0 border-r-0'
+        }`}
       >
-        {sidebarContent}
+        <div className="w-[220px] h-full flex flex-col justify-between">{sidebarContent}</div>
       </aside>
 
       {/* Tablet / Mobile Drawer Sidebar */}
@@ -265,6 +270,18 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
       <div className="flex-1 flex flex-col min-w-0">
         <header className="h-12 px-md lg:px-lg border-b border-border bg-surface flex items-center justify-between gap-md shrink-0">
           <div className="flex items-center gap-sm min-w-0">
+            <button
+              type="button"
+              onClick={() => setDesktopSidebarOpen((v) => !v)}
+              aria-label={desktopSidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+              className="hidden lg:flex w-8 h-8 rounded items-center justify-center text-on-surface-muted hover:text-on-surface hover:bg-surface-elevated shrink-0"
+            >
+              {desktopSidebarOpen ? (
+                <PanelLeftClose className="w-[18px] h-[18px]" strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <Menu className="w-[18px] h-[18px]" strokeWidth={1.75} aria-hidden="true" />
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
