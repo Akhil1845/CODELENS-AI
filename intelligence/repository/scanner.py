@@ -149,6 +149,26 @@ DEFAULT_SPECIAL_FILENAMES: dict[str, tuple[str, str]] = {
     "vercel.json": ("json", "infrastructure"),
     "render.yaml": ("yaml", "infrastructure"),
     "render.yml": ("yaml", "infrastructure"),
+    ".gitlab-ci.yml": ("yaml", "infrastructure"),
+    ".gitlab-ci.yaml": ("yaml", "infrastructure"),
+    "azure-pipelines.yml": ("yaml", "infrastructure"),
+    "azure-pipelines.yaml": ("yaml", "infrastructure"),
+    "bitbucket-pipelines.yml": ("yaml", "infrastructure"),
+    "bitbucket-pipelines.yaml": ("yaml", "infrastructure"),
+    "netlify.toml": ("toml", "infrastructure"),
+    "fly.toml": ("toml", "infrastructure"),
+    "railway.json": ("json", "infrastructure"),
+    "railway.toml": ("toml", "infrastructure"),
+    "nginx.conf": ("nginx", "infrastructure"),
+    "caddyfile": ("caddyfile", "infrastructure"),
+    "serverless.yml": ("yaml", "infrastructure"),
+    "serverless.yaml": ("yaml", "infrastructure"),
+    "chart.yaml": ("yaml", "infrastructure"),
+    "chart.yml": ("yaml", "infrastructure"),
+    "pytest.ini": ("ini", "config"),
+    "tox.ini": ("ini", "config"),
+    "setup.cfg": ("ini", "config"),
+    ".coveragerc": ("ini", "config"),
     ".gitignore": ("gitignore", "config"),
     ".dockerignore": ("dockerignore", "config"),
     # Project-local MCP configuration files
@@ -167,6 +187,7 @@ DEFAULT_SPECIAL_FILE_PREFIXES: tuple[tuple[str, str, str], ...] = (
 )
 
 _REQUIREMENTS_TXT_RE = re.compile(r"^requirements[A-Za-z0-9_.\-]*\.txt$")
+_COMPOSE_VARIANT_RE = re.compile(r"^(?:docker-)?compose[A-Za-z0-9_.\-]*\.ya?ml$")
 
 # Conservative sensitive-file protection: never open or include contents of these files.
 SENSITIVE_FILENAMES: frozenset[str] = frozenset(
@@ -387,11 +408,17 @@ def classify_file(
     if _REQUIREMENTS_TXT_RE.match(filename):
         return "requirements", "manifest", True
 
+    if _COMPOSE_VARIANT_RE.match(filename):
+        return "yaml", "infrastructure", True
+
     for prefix, language, category in special_prefixes:
         if filename.startswith(prefix):
             return language, category, True
 
     if lower_rel.startswith(".github/workflows/") and ext in {".yml", ".yaml"}:
+        return "yaml", "infrastructure", True
+
+    if lower_rel in {".circleci/config.yml", ".circleci/config.yaml"}:
         return "yaml", "infrastructure", True
 
     if extra_extensions:

@@ -88,6 +88,13 @@ KNOWN_PACKAGE_TO_MODULES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "faiss-cpu": ("faiss",),
         "faiss-gpu": ("faiss",),
         "pytest-asyncio": ("pytest_asyncio",),
+        "pytest-cov": ("pytest_cov",),
+        "django-cors-headers": ("corsheaders",),
+        "flask-cors": ("flask_cors",),
+        "flask-wtf": ("flask_wtf",),
+        "flask-limiter": ("flask_limiter",),
+        "django-ratelimit": ("django_ratelimit",),
+        "argon2-cffi": ("argon2",),
         "protobuf": ("google.protobuf",),
         "grpcio": ("grpc",),
         "google-genai": ("google.genai",),
@@ -117,6 +124,7 @@ KNOWN_PACKAGE_TO_MODULES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "authlib": ("authlib",),
         "bandit": ("bandit",),
         "beanie": ("beanie",),
+        "bcrypt": ("bcrypt",),
         "boto3": ("boto3",),
         "botocore": ("botocore",),
         "celery": ("celery",),
@@ -125,7 +133,9 @@ KNOWN_PACKAGE_TO_MODULES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "click": ("click",),
         "clickhouse-connect": ("clickhouse_connect",),
         "colorama": ("colorama",),
+        "coverage": ("coverage",),
         "crewai": ("crewai",),
+        "cryptography": ("cryptography",),
         "django": ("django",),
         "dramatiq": ("dramatiq",),
         "duckdb": ("duckdb",),
@@ -136,6 +146,7 @@ KNOWN_PACKAGE_TO_MODULES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "flask": ("flask",),
         "gql": ("gql",),
         "httpx": ("httpx",),
+        "hypothesis": ("hypothesis",),
         "idna": ("idna",),
         "jinja2": ("jinja2",),
         "langchain": ("langchain",),
@@ -152,6 +163,7 @@ KNOWN_PACKAGE_TO_MODULES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "mypy": ("mypy",),
         "neo4j": ("neo4j",),
         "networkx": ("networkx",),
+        "nose2": ("nose2",),
         "numpy": ("numpy",),
         "openai": ("openai",),
         "openpyxl": ("openpyxl",),
@@ -183,6 +195,7 @@ KNOWN_PACKAGE_TO_MODULES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "selenium": ("selenium",),
         "setuptools": ("setuptools",),
         "six": ("six",),
+        "slowapi": ("slowapi",),
         "sqlalchemy": ("sqlalchemy",),
         "sqlmodel": ("sqlmodel",),
         "starlette": ("starlette",),
@@ -249,6 +262,28 @@ KNOWN_NPM_PHASE_C_MODULES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "cookie-parser": ("cookie-parser",),
         "@nestjs/passport": ("@nestjs/passport",),
         "@nestjs/jwt": ("@nestjs/jwt",),
+    }
+)
+
+# Verified npm Phase D testing & security-posture mappings (read-only while
+# default analyze_dependency_usage() remains Python AST only).
+KNOWN_NPM_PHASE_D_MODULES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "jest": ("jest",),
+        "vitest": ("vitest",),
+        "mocha": ("mocha",),
+        "jasmine": ("jasmine",),
+        "@playwright/test": ("@playwright/test",),
+        "cypress": ("cypress",),
+        "@testing-library/react": ("@testing-library/react",),
+        "cors": ("cors",),
+        "csurf": ("csurf",),
+        "csrf-csrf": ("csrf-csrf",),
+        "express-rate-limit": ("express-rate-limit",),
+        "@nestjs/throttler": ("@nestjs/throttler",),
+        "bcrypt": ("bcrypt",),
+        "bcryptjs": ("bcryptjs",),
+        "argon2": ("argon2",),
     }
 )
 

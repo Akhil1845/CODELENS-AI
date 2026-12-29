@@ -27,10 +27,17 @@ from intelligence.discovery.dependencies.usage_analyzer import (
     analyze_dependency_usage,
 )
 from intelligence.discovery.frameworks.detector import detect_frameworks
-from intelligence.discovery.infrastructure.detector import detect_infrastructure
+from intelligence.discovery.infrastructure.detector import (
+    InfrastructureDiagnostics,
+    analyze_infrastructure_with_diagnostics,
+)
 from intelligence.discovery.languages.detector import detect_languages
 from intelligence.discovery.llms.detector import detect_llms
 from intelligence.discovery.rag.detector import detect_rag_components
+from intelligence.discovery.testing.detector import (
+    TestingDiagnostics,
+    analyze_testing_with_diagnostics,
+)
 from intelligence.reports.builder import AnalysisCoverage, build_intelligence_findings
 from intelligence.repository.scanner import RepositoryScanResult, scan_repository
 from intelligence.scanners.manifest_parser import parse_manifests, to_dependency_matches
@@ -77,6 +84,8 @@ def _build_analysis_coverage(
     agent_diag: AgentDetectionDiagnostics,
     api_diag: ApiAnalysisDiagnostics,
     db_diag: DatabaseAnalysisDiagnostics,
+    infra_diag: InfrastructureDiagnostics,
+    test_diag: TestingDiagnostics,
     usage_report: DependencyUsageReport | None,
     *,
     usage_failed: bool,
@@ -144,6 +153,11 @@ def _build_analysis_coverage(
         api_spec_error_files=api_diag.api_spec_error_files,
         schema_parse_errors=db_diag.schema_parse_errors,
         schema_error_files=db_diag.schema_error_files,
+        infra_parse_errors=infra_diag.infra_parse_errors,
+        infra_error_files=infra_diag.infra_error_files,
+        test_parse_errors=test_diag.test_parse_errors,
+        test_error_files=test_diag.test_error_files,
+        tfvars_files_excluded=infra_diag.tfvars_files_excluded,
         scanner_errors=total_scanner_errors,
         scanner_error_reasons=dict(sorted(scanner_error_reasons.items())),
         scanner_error_files=tuple(scanner_error_files),
@@ -211,11 +225,17 @@ class IntelligenceService:
             warnings.append(f"[api_spec_error] {spec_path}: Unable to parse API specification file.")
 
         auth_matches = discover_auth_architecture(files, deps, routes=api_result.routes)
+        test_result = analyze_testing_with_diagnostics(files, deps)
+        for test_path in test_result.diagnostics.test_error_files[:_MAX_SCAN_WARNINGS]:
+            warnings.append(
+                f"[test_error] {test_path}: Unable to parse test file or configuration."
+            )
         frameworks = (
             _merge_framework_matches(api_result.framework_matches, rule_frameworks)
             + api_result.client_matches
             + api_result.spec_matches
             + auth_matches
+            + test_result.matches
         )
 
         llms = detect_llms(files, deps)
@@ -226,7 +246,14 @@ class IntelligenceService:
                 f"[mcp_config_error] {cfg_path}: Unable to parse MCP configuration file."
             )
         rag_components = detect_rag_components(files, deps)
-        infrastructure = detect_infrastructure(files)
+        infra_result = analyze_infrastructure_with_diagnostics(
+            files, skipped_files=scan_result.skipped_files
+        )
+        infrastructure = infra_result.matches
+        for infra_path in infra_result.diagnostics.infra_error_files[:_MAX_SCAN_WARNINGS]:
+            warnings.append(
+                f"[infra_error] {infra_path}: Unable to parse infrastructure configuration file."
+            )
 
         arch_graph = build_architecture_relationships(
             files=files,
@@ -256,6 +283,8 @@ class IntelligenceService:
             agent_result.diagnostics,
             api_result.diagnostics,
             db_result.diagnostics,
+            infra_result.diagnostics,
+            test_result.diagnostics,
             usage_report,
             usage_failed=usage_failed,
         )

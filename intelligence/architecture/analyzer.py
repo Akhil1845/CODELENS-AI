@@ -25,6 +25,10 @@ def summarize_architecture(
     api_clients = [m for m in frameworks if m.category == "api_client"]
     api_specs = [m for m in frameworks if m.category == "api_spec"]
     auth_mechs = [m for m in frameworks if m.category in {"authentication", "authorization"}]
+    testing_fws = [m for m in frameworks if m.category == "testing_framework"]
+    test_struct = [m for m in frameworks if m.category == "test_structure"]
+    sec_posture = [m for m in frameworks if m.category == "security_posture"]
+    crypto_mechs = [m for m in frameworks if m.category == "cryptography"]
 
     db_engines = [m for m in databases if m.category not in {"orm", "odm", "database_schema", "database_migration"}]
     orms = [m for m in databases if m.category in {"orm", "odm"}]
@@ -52,6 +56,13 @@ def summarize_architecture(
         extras.append(f"ORMs/ODMs: {', '.join(m.name for m in orms)}.")
     if auth_mechs:
         extras.append(f"Auth architecture: {', '.join(m.name for m in auth_mechs)}.")
+    if testing_fws or test_struct:
+        test_summary = ", ".join(m.name for m in testing_fws) or "structure detected"
+        extras.append(f"Testing: {test_summary}.")
+    if sec_posture:
+        extras.append(f"Security posture: {', '.join(m.name for m in sec_posture)}.")
+    if crypto_mechs:
+        extras.append(f"Cryptography/hashing: {', '.join(m.name for m in crypto_mechs)}.")
     if architecture_flow_count > 0:
         extras.append(f"Static architecture flows traced: {architecture_flow_count}.")
     return f"{base} {' '.join(extras)}" if extras else base

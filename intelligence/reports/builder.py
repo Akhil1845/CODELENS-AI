@@ -33,6 +33,11 @@ class AnalysisCoverage:
     api_spec_error_files: tuple[str, ...] = ()
     schema_parse_errors: int = 0
     schema_error_files: tuple[str, ...] = ()
+    infra_parse_errors: int = 0
+    infra_error_files: tuple[str, ...] = ()
+    test_parse_errors: int = 0
+    test_error_files: tuple[str, ...] = ()
+    tfvars_files_excluded: int = 0
     scanner_errors: int = 0
     scanner_error_reasons: dict[str, int] = field(default_factory=dict)
     scanner_error_files: tuple[tuple[str, str], ...] = ()
@@ -370,6 +375,11 @@ def _coverage_metadata(cov: AnalysisCoverage) -> dict[str, Any]:
         "api_spec_error_files": list(cov.api_spec_error_files[:_MAX_COVERAGE_DIAGNOSTICS]),
         "schema_parse_errors": cov.schema_parse_errors,
         "schema_error_files": list(cov.schema_error_files[:_MAX_COVERAGE_DIAGNOSTICS]),
+        "infra_parse_errors": cov.infra_parse_errors,
+        "infra_error_files": list(cov.infra_error_files[:_MAX_COVERAGE_DIAGNOSTICS]),
+        "test_parse_errors": cov.test_parse_errors,
+        "test_error_files": list(cov.test_error_files[:_MAX_COVERAGE_DIAGNOSTICS]),
+        "tfvars_files_excluded": cov.tfvars_files_excluded,
         "scanner_errors": cov.scanner_errors,
         "scanner_error_reasons": dict(sorted(cov.scanner_error_reasons.items())),
         "excluded_files_count": cov.excluded_files_count,
@@ -458,6 +468,42 @@ def _coverage_diagnostic_evidence(cov: AnalysisCoverage) -> list[EvidenceItem]:
                 },
             )
         )
+    for fp in cov.infra_error_files[:_MAX_COVERAGE_DIAGNOSTICS]:
+        if len(items) >= _MAX_COVERAGE_DIAGNOSTICS:
+            break
+        items.append(
+            EvidenceItem(
+                source=fp,
+                file_path=fp,
+                snippet=None,
+                status=EvidenceStatus.UNKNOWN,
+                confidence=1.0,
+                collector="analysis_coverage",
+                details={
+                    "error_category": "infra_parse_error",
+                    "code": "infra_error",
+                    "message": "Unable to parse infrastructure configuration file.",
+                },
+            )
+        )
+    for fp in cov.test_error_files[:_MAX_COVERAGE_DIAGNOSTICS]:
+        if len(items) >= _MAX_COVERAGE_DIAGNOSTICS:
+            break
+        items.append(
+            EvidenceItem(
+                source=fp,
+                file_path=fp,
+                snippet=None,
+                status=EvidenceStatus.UNKNOWN,
+                confidence=1.0,
+                collector="analysis_coverage",
+                details={
+                    "error_category": "test_parse_error",
+                    "code": "test_error",
+                    "message": "Unable to parse test file or configuration.",
+                },
+            )
+        )
     for fp, reason in cov.scanner_error_files[:_MAX_COVERAGE_DIAGNOSTICS]:
         if len(items) >= _MAX_COVERAGE_DIAGNOSTICS:
             break
@@ -510,6 +556,14 @@ def _incomplete_reason_clause(
         reasons.append(
             f"{cov.schema_parse_errors} database schema file(s) could not be parsed"
         )
+    if include_mcp_config and cov.infra_parse_errors > 0:
+        reasons.append(
+            f"{cov.infra_parse_errors} infrastructure configuration file(s) could not be parsed"
+        )
+    if include_mcp_config and cov.test_parse_errors > 0:
+        reasons.append(
+            f"{cov.test_parse_errors} test file(s) or configuration(s) could not be parsed"
+        )
     if cov.scanner_errors > 0:
         reasons.append(f"{cov.scanner_errors} file/directory error(s) occurred during scanning")
     if cov.usage_analysis_failed:
@@ -539,8 +593,13 @@ def build_intelligence_findings(
         or cov.mcp_config_parse_errors > 0
         or cov.api_spec_parse_errors > 0
         or cov.schema_parse_errors > 0
+        or cov.infra_parse_errors > 0
+        or cov.test_parse_errors > 0
         or cov.scanner_errors > 0
         or cov.usage_analysis_failed
+    )
+    has_testing = any(
+        m.category in {"testing_framework", "test_structure"} for m in report.frameworks
     )
 
     if not report.llms:
@@ -608,7 +667,62 @@ def build_intelligence_findings(
                 )
             )
 
-    if has_hard_incomplete and (report.llms or report.agents):
+    if not has_testing:
+        test_reasons: list[str] = []
+        if cov.python_parse_errors > 0:
+            test_reasons.append(f"{cov.python_parse_errors} Python file(s) failed AST parsing")
+        if cov.test_parse_errors > 0:
+            test_reasons.append(
+                f"{cov.test_parse_errors} test file(s) or configuration(s) could not be parsed"
+            )
+        if cov.scanner_errors > 0:
+            test_reasons.append(
+                f"{cov.scanner_errors} file/directory error(s) occurred during scanning"
+            )
+        if cov.unsupported_code_languages:
+            langs = ", ".join(cov.unsupported_code_languages)
+            test_reasons.append(
+                f"source code includes unsupported language(s) for static discovery: {langs}"
+            )
+        if test_reasons:
+            findings.append(
+                Finding(
+                    id=f"{report.project_id}:intel:no_tests",
+                    title="Testing framework status unknown (incomplete analysis)",
+                    description=(
+                        "Static inspection could not confirm absence of testing frameworks because: "
+                        + "; ".join(test_reasons)
+                        + ". Runtime execution is not verified."
+                    ),
+                    category="testing_discovery",
+                    severity=SeverityLevel.INFO,
+                    evidence_status=EvidenceStatus.UNKNOWN,
+                    evidence=_coverage_diagnostic_evidence(cov),
+                    metadata=cov_meta,
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    id=f"{report.project_id}:intel:no_tests",
+                    title="No testing framework detected",
+                    description=(
+                        "Static inspection found no recognized test frameworks, test configs, "
+                        "or test files. Runtime execution is not verified."
+                    ),
+                    category="testing_discovery",
+                    severity=SeverityLevel.INFO,
+                    evidence_status=EvidenceStatus.NOT_DETECTED,
+                    metadata=cov_meta,
+                )
+            )
+
+    if has_hard_incomplete and (
+        report.llms
+        or report.agents
+        or cov.infra_parse_errors > 0
+        or cov.test_parse_errors > 0
+    ):
         # Preserve confirmed/configuration matches while surfacing incomplete source coverage.
         cov_reasons = _incomplete_reason_clause(cov, include_mcp_config=True)
         findings.append(
@@ -674,6 +788,7 @@ def build_intelligence_findings(
     _emit_matches(report.llms, "llm")
     _emit_matches(report.agents, "agent")
     _emit_matches(report.rag_components, "rag")
+    _emit_grouped(report.infrastructure, "infrastructure")
     if architecture_relationships is not None and (
         architecture_relationships.nodes or architecture_relationships.edges
     ):
