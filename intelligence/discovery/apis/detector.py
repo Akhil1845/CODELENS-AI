@@ -39,6 +39,8 @@ class ApiAnalysisResult:
 def analyze_apis_with_diagnostics(
     files: list[ScannedFile],
     deps: list[DeclaredDependency] | None = None,
+    *,
+    precomputed_specs: tuple[list[TechnologyMatch], int, list[str]] | None = None,
 ) -> ApiAnalysisResult:
     """Discover API frameworks, endpoints, outbound clients, and local API specs."""
     dep_list = deps or []
@@ -46,7 +48,9 @@ def analyze_apis_with_diagnostics(
         analyze_api_frameworks_and_routes(files, dep_list)
     )
     client_matches, client_records = discover_api_clients(files, dep_list)
-    spec_matches, spec_errs, spec_err_files = discover_api_specs(files)
+    spec_matches, spec_errs, spec_err_files = (
+        precomputed_specs if precomputed_specs is not None else discover_api_specs(files)
+    )
     return ApiAnalysisResult(
         endpoint_matches=endpoints,
         framework_matches=frameworks,

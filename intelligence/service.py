@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 
@@ -10,6 +11,11 @@ from intelligence.architecture.analyzer import summarize_architecture
 from intelligence.architecture.mermaid import render_architecture_diagrams
 from intelligence.architecture.module_graph import build_module_architecture_graph
 from intelligence.architecture.relationships import build_architecture_relationships
+from intelligence.cache.orchestrator import collect_incremental_facts
+from intelligence.cache.store import (
+    IncrementalCacheStore,
+    get_incremental_cache_store,
+)
 from intelligence.discovery.agents.detector import (
     AgentDetectionDiagnostics,
     detect_agents_with_diagnostics,
@@ -31,7 +37,6 @@ from intelligence.discovery.dependencies.usage_analyzer import (
 from intelligence.discovery.frameworks.detector import detect_frameworks
 from intelligence.discovery.infrastructure.detector import (
     InfrastructureDiagnostics,
-    analyze_infrastructure_with_diagnostics,
 )
 from intelligence.discovery.languages.detector import detect_languages
 from intelligence.discovery.llms.detector import detect_llms
@@ -177,15 +182,54 @@ def _build_analysis_coverage(
 class IntelligenceService:
     """Runs static project discovery with zero untrusted code execution."""
 
-    def analyze_project(self, project_id: str, project_path: Path | str) -> IntelligenceReport:
+    def __init__(
+        self,
+        *,
+        cache_dir: Path | str | None = None,
+        enable_cache: bool = True,
+        analyzer_versions: Mapping[str, str] | None = None,
+        context_key: str = "default",
+    ) -> None:
+        self._enable_cache = enable_cache
+        self._analyzer_versions = dict(analyzer_versions) if analyzer_versions is not None else None
+        self._context_key = context_key
+        self._cache_store: IncrementalCacheStore | None = (
+            IncrementalCacheStore(cache_dir) if cache_dir is not None else None
+        )
+
+    def analyze_project(
+        self,
+        project_id: str,
+        project_path: Path | str,
+        *,
+        use_cache: bool | None = None,
+    ) -> IntelligenceReport:
         pid = validate_project_id(project_id)
         root = Path(project_path).resolve()
         scan_result = scan_repository(root)
-        files = scan_result.files
-        manifest_result = parse_manifests(files)
+        cache_active = self._enable_cache if use_cache is None else use_cache
+        store = (
+            self._cache_store
+            if self._cache_store is not None
+            else (get_incremental_cache_store() if cache_active else None)
+        )
+        facts_bundle = collect_incremental_facts(
+            project_id=pid,
+            project_root=root,
+            files=scan_result.files,
+            skipped_files=scan_result.skipped_files,
+            store=store,
+            enable_cache=cache_active,
+            analyzer_versions=self._analyzer_versions,
+            context_key=self._context_key,
+            manifest_parser=parse_manifests,
+        )
+        files = facts_bundle.ordered_files
+        manifest_result = facts_bundle.manifest_result
         deps = manifest_result.dependencies
 
         warnings: list[str] = [] if files else [f"No indexable files discovered under '{root}'."]
+        warnings.extend(facts_bundle.warnings)
         for scan_err in scan_result.errors[:_MAX_SCAN_WARNINGS]:
             warnings.append(f"[scan_error] {scan_err}")
         if len(scan_result.errors) > _MAX_SCAN_WARNINGS:
@@ -218,12 +262,20 @@ class IntelligenceService:
             dependencies = base_dependencies
             warnings.append(_USAGE_FAILURE_WARNING)
 
-        db_result = analyze_databases_with_diagnostics(files, deps)
+        db_result = analyze_databases_with_diagnostics(
+            files,
+            deps,
+            precomputed_schema=facts_bundle.schema_result,
+        )
         databases = db_result.matches
         for schema_path in db_result.diagnostics.schema_error_files[:_MAX_SCAN_WARNINGS]:
             warnings.append(f"[schema_error] {schema_path}: Unable to parse database schema file.")
 
-        api_result = analyze_apis_with_diagnostics(files, deps)
+        api_result = analyze_apis_with_diagnostics(
+            files,
+            deps,
+            precomputed_specs=facts_bundle.api_specs,
+        )
         apis = api_result.endpoint_matches
         for spec_path in api_result.diagnostics.api_spec_error_files[:_MAX_SCAN_WARNINGS]:
             warnings.append(f"[api_spec_error] {spec_path}: Unable to parse API specification file.")
@@ -250,9 +302,7 @@ class IntelligenceService:
                 f"[mcp_config_error] {cfg_path}: Unable to parse MCP configuration file."
             )
         rag_components = detect_rag_components(files, deps)
-        infra_result = analyze_infrastructure_with_diagnostics(
-            files, skipped_files=scan_result.skipped_files
-        )
+        infra_result = facts_bundle.infra_result
         infrastructure = infra_result.matches
         for infra_path in infra_result.diagnostics.infra_error_files[:_MAX_SCAN_WARNINGS]:
             warnings.append(
@@ -290,6 +340,7 @@ class IntelligenceService:
             infrastructure=infrastructure,
             agents=agents,
             incomplete_analysis=has_incomplete_inputs,
+            import_facts_by_file=facts_bundle.import_facts_by_file,
         )
         mermaid_diagrams = render_architecture_diagrams(module_graph)
 
@@ -346,6 +397,7 @@ class IntelligenceService:
             architecture_relationships=arch_graph,
             module_graph=module_graph,
             mermaid_diagrams=mermaid_diagrams,
+            cache_stats=facts_bundle.stats,
         )
         return report
 

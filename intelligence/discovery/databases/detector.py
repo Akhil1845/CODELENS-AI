@@ -37,10 +37,12 @@ class DatabaseAnalysisResult:
 def analyze_databases_with_diagnostics(
     files: list[ScannedFile],
     deps: list[DeclaredDependency],
+    *,
+    precomputed_schema: SchemaExtractionResult | None = None,
 ) -> DatabaseAnalysisResult:
     """Discover databases, ORMs/ODMs, migrations, static schemas, and relationships."""
     matches, py_errs, py_err_files = discover_databases_and_orms(files, deps)
-    schema = extract_database_schemas(files)
+    schema = precomputed_schema if precomputed_schema is not None else extract_database_schemas(files)
 
     if schema.entities or schema.relationships or schema.indexes or schema.enums or schema.migrations:
         first_file = (

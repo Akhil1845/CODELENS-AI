@@ -18,6 +18,7 @@ from intelligence.architecture.module_graph import (
     RelationshipProvenance,
     TypedArchitectureGraph,
     build_module_architecture_graph,
+    extract_file_import_facts,
 )
 from intelligence.architecture.relationships import (
     ArchitectureEdge,
@@ -42,6 +43,7 @@ __all__ = [
     "TypedArchitectureGraph",
     "build_architecture_relationships",
     "build_module_architecture_graph",
+    "extract_file_import_facts",
     "render_architecture_diagrams",
     "render_layered_architecture_mermaid",
     "render_module_dependency_mermaid",

@@ -24,7 +24,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import defaultdict, deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -1113,6 +1113,75 @@ def _detect_architecture_patterns(
     return patterns
 
 
+def extract_file_import_facts(file: ScannedFile) -> dict[str, Any]:
+    """Extract strictly file-local, JSON-safe raw static import facts (zero resolution).
+
+    Safe for SHA-256 per-file caching: never resolves targets against other
+    files, never stores raw source lines, and scrubs credential-like dynamic
+    import literals before returning.
+    """
+    if not file.is_readable or file.scan_status != "scanned" or not isinstance(file.content, str):
+        return {"kind": "none", "parse_error": False}
+
+    norm = _norm_rel(file.relative_path)
+    ext = file.extension.lower()
+    if ext == ".py":
+        try:
+            tree = ast.parse(file.content, filename=norm)
+        except (SyntaxError, ValueError, TypeError):
+            return {"kind": "python", "parse_error": True, "imports": [], "from_imports": [], "dynamic_calls": []}
+        import_stmts, dyn_calls = _collect_python_imports(tree)
+        imports_out: list[list[Any]] = []
+        from_imports_out: list[list[Any]] = []
+        for stmt, in_tc in import_stmts:
+            ln = normalize_line_number(getattr(stmt, "lineno", None))
+            if isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    imports_out.append([ln, alias.name, in_tc])
+            elif isinstance(stmt, ast.ImportFrom):
+                from_imports_out.append(
+                    [ln, stmt.level or 0, stmt.module, [alias.name for alias in stmt.names], in_tc]
+                )
+        dyn_out: list[list[Any]] = [[d_ln, lit_mod, callee] for d_ln, lit_mod, callee in dyn_calls]
+        return {
+            "kind": "python",
+            "parse_error": False,
+            "imports": imports_out,
+            "from_imports": from_imports_out,
+            "dynamic_calls": dyn_out,
+        }
+
+    if ext in _JS_TS_EXT_SET:
+        norm_ext = ".js" if ext in {".mjs", ".cjs"} else (".ts" if ext in {".mts", ".cts"} else ext)
+        code = "\n".join(_filter_non_python_lines(norm_ext, file.content.splitlines()))
+        static_specs: list[list[Any]] = []
+        for m in _JS_STATIC_IMPORT_RE.finditer(code):
+            if m.group(1):
+                continue
+            static_specs.append([code.count("\n", 0, m.start()) + 1, m.group(3)])
+        for m in _JS_REQUIRE_RE.finditer(code):
+            static_specs.append([code.count("\n", 0, m.start()) + 1, m.group(2)])
+        dynamic_specs: list[list[Any]] = []
+        for dm in _JS_DYNAMIC_IMPORT_RE.finditer(code):
+            ln_d = code.count("\n", 0, dm.start()) + 1
+            arg = dm.group(1).strip()
+            lit_m = _STRING_LIT_RE.match(arg)
+            safe_lit: str | None = None
+            if lit_m:
+                cand = lit_m.group(2).strip()
+                if cand and not _SECRET_LIKE_LITERAL_RE.search(cand) and len(cand) <= 100:
+                    safe_lit = cand
+            dynamic_specs.append([ln_d, safe_lit])
+        return {
+            "kind": "jsts",
+            "parse_error": False,
+            "static_specs": static_specs,
+            "dynamic_specs": dynamic_specs,
+        }
+
+    return {"kind": "none", "parse_error": False}
+
+
 def build_module_architecture_graph(
     *,
     files: Sequence[ScannedFile],
@@ -1127,6 +1196,7 @@ def build_module_architecture_graph(
     infrastructure: Sequence[TechnologyMatch] = (),
     agents: Sequence[TechnologyMatch] = (),
     incomplete_analysis: bool = False,
+    import_facts_by_file: Mapping[str, dict[str, Any]] | None = None,
 ) -> TypedArchitectureGraph:
     """Build one unified, deterministic, evidence-backed typed architecture graph."""
     nodes_by_id: dict[str, GraphNode] = {}
@@ -1400,26 +1470,99 @@ def build_module_architecture_graph(
         norm = _norm_rel(f.relative_path)
         src_nid = f"module:{norm}"
         ext = f.extension.lower()
+        cached_facts = (
+            import_facts_by_file.get(norm) if import_facts_by_file is not None else None
+        )
+        file_facts: dict[str, Any] = (
+            cached_facts if cached_facts is not None else extract_file_import_facts(f)
+        )
 
         if ext == ".py":
-            try:
-                tree = ast.parse(f.content, filename=norm)
-            except (SyntaxError, ValueError, TypeError):
+            if bool(file_facts.get("parse_error")):
                 parse_errors += 1
                 error_files.append(norm)
                 continue
 
-            import_stmts, dyn_calls = _collect_python_imports(tree)
-            for stmt, in_tc in import_stmts:
-                ln = normalize_line_number(getattr(stmt, "lineno", None))
+            for raw_imp in file_facts.get("imports", []):
+                ln_raw, mod, in_tc = raw_imp[0], str(raw_imp[1]), bool(raw_imp[2])
+                ln = normalize_line_number(ln_raw)
                 ev_ref = _make_ref(norm, ln)
                 meta_tc = {"type_checking_only": True} if in_tc else {}
+                top = mod.split(".", 1)[0]
+                target_file = _resolve_python_abs_target(mod, None, py_mod_to_file)
+                if target_file is not None:
+                    internal_imports += 1
+                    _add_edge(
+                        src_nid,
+                        f"module:{target_file}",
+                        "imports",
+                        RelationshipProvenance.DIRECT,
+                        EvidenceStatus.SOURCE_CONFIRMED,
+                        0.98,
+                        ev_ref,
+                        meta_tc,
+                    )
+                elif top in py_internal_roots:
+                    _record_unresolved(norm, ln, mod, "missing_internal_target", "python")
+                elif top in _STDLIB_MODULES:
+                    stdlib_imports += 1
+                else:
+                    providers = declared_py_map.get(top, [])
+                    if len(providers) == 1:
+                        external_imports += 1
+                        ext_nid = _ensure_ext_dep("python", providers[0], declared=True)
+                        _add_edge(
+                            src_nid,
+                            ext_nid,
+                            "depends_on_package",
+                            RelationshipProvenance.DIRECT,
+                            EvidenceStatus.SOURCE_CONFIRMED,
+                            0.95,
+                            ev_ref,
+                            meta_tc,
+                        )
+                    elif len(providers) > 1:
+                        _record_unresolved(norm, ln, mod, "ambiguous_provider", "python")
+                    else:
+                        external_imports += 1
+                        ext_nid = _ensure_ext_dep("python", top, declared=False)
+                        _add_edge(
+                            src_nid,
+                            ext_nid,
+                            "depends_on_package",
+                            RelationshipProvenance.INFERRED,
+                            EvidenceStatus.INFERRED,
+                            0.75,
+                            ev_ref,
+                            {**meta_tc, "declared": False},
+                        )
 
-                if isinstance(stmt, ast.Import):
-                    for alias in stmt.names:
-                        mod = alias.name
-                        top = mod.split(".", 1)[0]
-                        target_file = _resolve_python_abs_target(mod, None, py_mod_to_file)
+            for raw_from in file_facts.get("from_imports", []):
+                ln_raw, level_raw, mod_opt, alias_names, in_tc = (
+                    raw_from[0],
+                    int(raw_from[1]),
+                    raw_from[2],
+                    [str(a) for a in raw_from[3]],
+                    bool(raw_from[4]),
+                )
+                ln = normalize_line_number(ln_raw)
+                ev_ref = _make_ref(norm, ln)
+                meta_tc = {"type_checking_only": True} if in_tc else {}
+                from_mod = str(mod_opt) if isinstance(mod_opt, str) else ""
+                if level_raw > 0:
+                    base_pkg = _resolve_python_relative_base(norm, level_raw)
+                    if base_pkg is None:
+                        spec_lbl = "." * level_raw + from_mod
+                        _record_unresolved(norm, ln, spec_lbl, "relative_escape", "python")
+                        continue
+                    full_mod = (
+                        f"{base_pkg}.{from_mod}"
+                        if base_pkg and from_mod
+                        else (from_mod or base_pkg)
+                    )
+                    for alias_name in alias_names:
+                        sym = None if alias_name == "*" else alias_name
+                        target_file = _resolve_python_abs_target(full_mod, sym, py_mod_to_file)
                         if target_file is not None:
                             internal_imports += 1
                             _add_edge(
@@ -1432,132 +1575,71 @@ def build_module_architecture_graph(
                                 ev_ref,
                                 meta_tc,
                             )
-                        elif top in py_internal_roots:
-                            _record_unresolved(norm, ln, mod, "missing_internal_target", "python")
-                        elif top in _STDLIB_MODULES:
-                            stdlib_imports += 1
                         else:
-                            providers = declared_py_map.get(top, [])
-                            if len(providers) == 1:
-                                external_imports += 1
-                                ext_nid = _ensure_ext_dep("python", providers[0], declared=True)
-                                _add_edge(
-                                    src_nid,
-                                    ext_nid,
-                                    "depends_on_package",
-                                    RelationshipProvenance.DIRECT,
-                                    EvidenceStatus.SOURCE_CONFIRMED,
-                                    0.95,
-                                    ev_ref,
-                                    meta_tc,
-                                )
-                            elif len(providers) > 1:
-                                _record_unresolved(norm, ln, mod, "ambiguous_provider", "python")
-                            else:
-                                external_imports += 1
-                                ext_nid = _ensure_ext_dep("python", top, declared=False)
-                                _add_edge(
-                                    src_nid,
-                                    ext_nid,
-                                    "depends_on_package",
-                                    RelationshipProvenance.INFERRED,
-                                    EvidenceStatus.INFERRED,
-                                    0.75,
-                                    ev_ref,
-                                    {**meta_tc, "declared": False},
-                                )
-
-                elif isinstance(stmt, ast.ImportFrom):
-                    level = stmt.level or 0
-                    if level > 0:
-                        base_pkg = _resolve_python_relative_base(norm, level)
-                        if base_pkg is None:
-                            spec_lbl = "." * level + (stmt.module or "")
-                            _record_unresolved(norm, ln, spec_lbl, "relative_escape", "python")
-                            continue
-                        full_mod = (
-                            f"{base_pkg}.{stmt.module}"
-                            if base_pkg and stmt.module
-                            else (stmt.module or base_pkg)
-                        )
-                        for alias in stmt.names:
-                            sym = None if alias.name == "*" else alias.name
-                            target_file = _resolve_python_abs_target(full_mod, sym, py_mod_to_file)
-                            if target_file is not None:
-                                internal_imports += 1
-                                _add_edge(
-                                    src_nid,
-                                    f"module:{target_file}",
-                                    "imports",
-                                    RelationshipProvenance.DIRECT,
-                                    EvidenceStatus.SOURCE_CONFIRMED,
-                                    0.98,
-                                    ev_ref,
-                                    meta_tc,
-                                )
-                            else:
-                                spec_lbl = f"{'.' * level}{stmt.module or ''}:{alias.name}"
-                                _record_unresolved(
-                                    norm, ln, spec_lbl, "missing_internal_target", "python"
-                                )
-                    elif stmt.module:
-                        mod = stmt.module
-                        top = mod.split(".", 1)[0]
-                        matched_any = False
-                        for alias in stmt.names:
-                            sym = None if alias.name == "*" else alias.name
-                            target_file = _resolve_python_abs_target(mod, sym, py_mod_to_file)
-                            if target_file is not None:
-                                matched_any = True
-                                internal_imports += 1
-                                _add_edge(
-                                    src_nid,
-                                    f"module:{target_file}",
-                                    "imports",
-                                    RelationshipProvenance.DIRECT,
-                                    EvidenceStatus.SOURCE_CONFIRMED,
-                                    0.98,
-                                    ev_ref,
-                                    meta_tc,
-                                )
-                        if matched_any:
-                            continue
-                        if top in py_internal_roots:
-                            _record_unresolved(norm, ln, mod, "missing_internal_target", "python")
-                        elif top in _STDLIB_MODULES:
-                            stdlib_imports += 1
+                            spec_lbl = f"{'.' * level_raw}{from_mod}:{alias_name}"
+                            _record_unresolved(
+                                norm, ln, spec_lbl, "missing_internal_target", "python"
+                            )
+                elif from_mod:
+                    top = from_mod.split(".", 1)[0]
+                    matched_any = False
+                    for alias_name in alias_names:
+                        sym = None if alias_name == "*" else alias_name
+                        target_file = _resolve_python_abs_target(from_mod, sym, py_mod_to_file)
+                        if target_file is not None:
+                            matched_any = True
+                            internal_imports += 1
+                            _add_edge(
+                                src_nid,
+                                f"module:{target_file}",
+                                "imports",
+                                RelationshipProvenance.DIRECT,
+                                EvidenceStatus.SOURCE_CONFIRMED,
+                                0.98,
+                                ev_ref,
+                                meta_tc,
+                            )
+                    if matched_any:
+                        continue
+                    if top in py_internal_roots:
+                        _record_unresolved(norm, ln, from_mod, "missing_internal_target", "python")
+                    elif top in _STDLIB_MODULES:
+                        stdlib_imports += 1
+                    else:
+                        providers = declared_py_map.get(top, [])
+                        if len(providers) == 1:
+                            external_imports += 1
+                            ext_nid = _ensure_ext_dep("python", providers[0], declared=True)
+                            _add_edge(
+                                src_nid,
+                                ext_nid,
+                                "depends_on_package",
+                                RelationshipProvenance.DIRECT,
+                                EvidenceStatus.SOURCE_CONFIRMED,
+                                0.95,
+                                ev_ref,
+                                meta_tc,
+                            )
+                        elif len(providers) > 1:
+                            _record_unresolved(norm, ln, from_mod, "ambiguous_provider", "python")
                         else:
-                            providers = declared_py_map.get(top, [])
-                            if len(providers) == 1:
-                                external_imports += 1
-                                ext_nid = _ensure_ext_dep("python", providers[0], declared=True)
-                                _add_edge(
-                                    src_nid,
-                                    ext_nid,
-                                    "depends_on_package",
-                                    RelationshipProvenance.DIRECT,
-                                    EvidenceStatus.SOURCE_CONFIRMED,
-                                    0.95,
-                                    ev_ref,
-                                    meta_tc,
-                                )
-                            elif len(providers) > 1:
-                                _record_unresolved(norm, ln, mod, "ambiguous_provider", "python")
-                            else:
-                                external_imports += 1
-                                ext_nid = _ensure_ext_dep("python", top, declared=False)
-                                _add_edge(
-                                    src_nid,
-                                    ext_nid,
-                                    "depends_on_package",
-                                    RelationshipProvenance.INFERRED,
-                                    EvidenceStatus.INFERRED,
-                                    0.75,
-                                    ev_ref,
-                                    {**meta_tc, "declared": False},
-                                )
+                            external_imports += 1
+                            ext_nid = _ensure_ext_dep("python", top, declared=False)
+                            _add_edge(
+                                src_nid,
+                                ext_nid,
+                                "depends_on_package",
+                                RelationshipProvenance.INFERRED,
+                                EvidenceStatus.INFERRED,
+                                0.75,
+                                ev_ref,
+                                {**meta_tc, "declared": False},
+                            )
 
-            for d_ln, lit_mod, callee in dyn_calls:
+            for raw_dyn in file_facts.get("dynamic_calls", []):
+                d_ln = normalize_line_number(raw_dyn[0])
+                lit_mod = str(raw_dyn[1]) if isinstance(raw_dyn[1], str) else None
+                callee = str(raw_dyn[2])
                 dynamic_imports += 1
                 if lit_mod:
                     target_file = _resolve_python_abs_target(lit_mod, None, py_mod_to_file)
@@ -1582,19 +1664,10 @@ def build_module_architecture_graph(
                 )
 
         elif ext in _JS_TS_EXT_SET:
-            norm_ext = ".js" if ext in {".mjs", ".cjs"} else (".ts" if ext in {".mts", ".cts"} else ext)
-            code = "\n".join(_filter_non_python_lines(norm_ext, f.content.splitlines()))
             base_dir = _dir_of(norm)
-
-            specs: list[tuple[int, str]] = []
-            for m in _JS_STATIC_IMPORT_RE.finditer(code):
-                if m.group(1):
-                    continue
-                specs.append((code.count("\n", 0, m.start()) + 1, m.group(3)))
-            for m in _JS_REQUIRE_RE.finditer(code):
-                specs.append((code.count("\n", 0, m.start()) + 1, m.group(2)))
-
-            for ln_js, spec in specs:
+            for raw_spec in file_facts.get("static_specs", []):
+                ln_js = normalize_line_number(raw_spec[0])
+                spec = str(raw_spec[1])
                 ev_ref = _make_ref(norm, ln_js)
                 if spec.startswith(("./", "../")):
                     target_js = _resolve_jsts_relative(base_dir, spec, all_file_set)
@@ -1631,13 +1704,12 @@ def build_module_architecture_graph(
                         {"declared": is_decl},
                     )
 
-            for dm in _JS_DYNAMIC_IMPORT_RE.finditer(code):
+            for raw_dspec in file_facts.get("dynamic_specs", []):
                 dynamic_imports += 1
-                ln_d = code.count("\n", 0, dm.start()) + 1
-                arg = dm.group(1).strip()
-                lit_m = _STRING_LIT_RE.match(arg)
-                if lit_m and lit_m.group(2).startswith(("./", "../")):
-                    target_d = _resolve_jsts_relative(base_dir, lit_m.group(2), all_file_set)
+                ln_d = normalize_line_number(raw_dspec[0])
+                safe_lit = str(raw_dspec[1]) if isinstance(raw_dspec[1], str) else None
+                if safe_lit and safe_lit.startswith(("./", "../")):
+                    target_d = _resolve_jsts_relative(base_dir, safe_lit, all_file_set)
                     if target_d is not None:
                         _add_edge(
                             src_nid,
@@ -1653,7 +1725,7 @@ def build_module_architecture_graph(
                 _record_unresolved(
                     norm,
                     ln_d,
-                    lit_m.group(2) if lit_m else "import(...)",
+                    safe_lit or "import(...)",
                     "dynamic_import",
                     f.language,
                 )

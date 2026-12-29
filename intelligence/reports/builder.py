@@ -8,6 +8,7 @@ from typing import Any
 
 from intelligence.architecture.module_graph import TypedArchitectureGraph
 from intelligence.architecture.relationships import ArchitectureGraph
+from intelligence.cache.store import CacheStatistics
 from intelligence.discovery.dependencies.usage_analyzer import DependencyUsageReport
 from intelligence.evidence.collector import format_evidence_source, normalize_line_number
 from shared.enums import EvidenceStatus, SeverityLevel
@@ -583,6 +584,7 @@ def build_intelligence_findings(
     architecture_relationships: ArchitectureGraph | None = None,
     module_graph: TypedArchitectureGraph | None = None,
     mermaid_diagrams: dict[str, str] | None = None,
+    cache_stats: CacheStatistics | None = None,
 ) -> list[Finding]:
     """Emit transparent summary findings honoring incomplete static-analysis coverage."""
     cov = _resolve_effective_coverage(report, usage_report, coverage)
@@ -962,4 +964,44 @@ def build_intelligence_findings(
                 )
             )
     findings.extend(_build_dependency_usage_findings(report, usage_report))
+    if cache_stats is not None:
+        c_meta = cache_stats.to_metadata()
+        degraded = (
+            cache_stats.cache_status in {"corrupted", "schema_mismatch", "fallback_full", "locked"}
+            or cache_stats.unstable_files > 0
+            or cache_stats.failed_files > 0
+        )
+        c_status = (
+            EvidenceStatus.UNKNOWN
+            if degraded
+            else EvidenceStatus.CONFIGURATION_CONFIRMED
+        )
+        findings.append(
+            Finding(
+                id=f"{report.project_id}:intel:incremental_cache",
+                title=f"Incremental analysis cache ({cache_stats.cache_status})",
+                description=(
+                    f"Considered {cache_stats.files_considered} file(s): "
+                    f"{cache_stats.cache_hits} hit(s), {cache_stats.cache_misses} miss(es), "
+                    f"{cache_stats.changed_files} changed, {cache_stats.added_files} added, "
+                    f"{cache_stats.removed_files} removed, {cache_stats.renamed_files} renamed, "
+                    f"{cache_stats.invalidated_entries} invalidated. "
+                    "Cache hits reuse static file-local facts only and do not imply runtime verification."
+                ),
+                category="analysis_cache",
+                severity=SeverityLevel.INFO,
+                evidence_status=c_status,
+                evidence=[
+                    EvidenceItem(
+                        source="incremental_fact_cache",
+                        snippet=None,
+                        status=c_status,
+                        confidence=1.0 if not degraded else 0.5,
+                        collector="incremental_cache",
+                        details=c_meta,
+                    )
+                ],
+                metadata=c_meta,
+            )
+        )
     return findings
