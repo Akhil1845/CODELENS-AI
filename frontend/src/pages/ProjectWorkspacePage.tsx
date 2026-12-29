@@ -3,6 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import * as Tabs from "@radix-ui/react-tabs";
 import { useParams } from "react-router-dom";
 import { useProject } from "@/hooks/useCodeLensQueries";
+import { AgentWorkflowPanel } from "@/modules/agents/AgentWorkflowPanel";
 import { CodeAnalyzerPanel } from "@/modules/code-analyzer/CodeAnalyzerPanel";
 import { DebuggingPanel } from "@/modules/debugging/DebuggingPanel";
 import { DeploymentPanel } from "@/modules/deployment/DeploymentPanel";
@@ -186,6 +187,7 @@ export function ProjectWorkspacePage() {
             { id: "testing", label: "Testing" },
             { id: "rag", label: "RAG Chat" },
             { id: "deploy", label: "Deployment" },
+            { id: "agents", label: "AI Agents" },
             { id: "collab", label: "Releases & Review" },
           ].map((tab) => (
             <Tabs.Trigger
@@ -263,6 +265,9 @@ export function ProjectWorkspacePage() {
           </Tabs.Content>
           <Tabs.Content value="deploy">
             <DeploymentPanel projectId={project.id} />
+          </Tabs.Content>
+          <Tabs.Content value="agents">
+            <AgentWorkflowPanel projectId={project.id} />
           </Tabs.Content>
           <Tabs.Content value="collab">
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

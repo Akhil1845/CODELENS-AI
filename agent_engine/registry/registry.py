@@ -24,6 +24,7 @@ DEFAULT_AGENT_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "security": ("security", "vulnerabilities", "secrets", "owasp"),
     "testing": ("testing", "qa", "pytest"),
     "documentation": ("documentation", "docs", "summary"),
+    "code_generation": ("code_generation", "generation", "patch", "implementation"),
     "project_generation": ("project_generation", "scaffold", "generation", "blueprint"),
     "refactoring": ("refactoring", "code_quality", "deduplication"),
     "devops": ("deployment", "devops", "docker", "ci_cd", "github"),
@@ -39,6 +40,10 @@ _CAPABILITY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("testing", ("test", "pytest", "qa", "coverage", "unit test")),
     ("rag", ("rag", "vector", "chroma", "embedding", "retrieve", "index", "knowledge")),
     ("documentation", ("document", "documentation", "readme", "docs", "summarize")),
+    (
+        "code_generation",
+        ("implement", "write code", "write a function", "add a function", "create a class", "patch"),
+    ),
     ("project_generation", ("generate", "scaffold", "bootstrap", "new project", "blueprint")),
     ("refactoring", ("refactor", "duplicate", "clean up", "deduplicate", "complexity")),
     ("deployment", ("deploy", "deployment", "docker", "ci/cd", "ci_cd", "pipeline", "devops")),

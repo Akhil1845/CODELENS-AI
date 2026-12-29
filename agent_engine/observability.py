@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
+from contextvars import ContextVar, Token
 from datetime import UTC, datetime
 from typing import Any
 
@@ -30,6 +32,40 @@ class ExecutionEvent(BaseModel):
     attempt: int | None = None
     duration_seconds: float | None = None
     details: dict[str, Any] = Field(default_factory=dict)
+
+
+EventListener = Callable[[dict[str, Any]], None]
+_event_listener: ContextVar[EventListener | None] = ContextVar("event_listener", default=None)
+
+
+def set_event_listener(listener: EventListener | None) -> Token[EventListener | None]:
+    """Stream every recorded event to ``listener`` within the current context (e.g. SSE)."""
+    return _event_listener.set(listener)
+
+
+def reset_event_listener(token: Token[EventListener | None]) -> None:
+    _event_listener.reset(token)
+
+
+_FINISHED_AGENT_EVENTS = frozenset(
+    {"agent_completed", "agent_failed", "agent_timed_out", "agent_blocked"}
+)
+
+
+def progress_from_events(events: list[dict[str, Any]], plan: list[str]) -> dict[str, Any]:
+    """Derive progress from recorded events only (no estimates)."""
+    finished = {
+        e.get("agent_id")
+        for e in events
+        if e.get("agent_id") in plan and e.get("event") in _FINISHED_AGENT_EVENTS
+    }
+    total = len(plan)
+    return {
+        "total_agents": total,
+        "finished_agents": len(finished),
+        "percent": round(100.0 * len(finished) / total, 1) if total else 100.0,
+        "last_event": events[-1].get("event") if events else None,
+    }
 
 
 def record_event(
@@ -60,4 +96,10 @@ def record_event(
     ).model_dump(mode="json")
     events.append(record)
     logger.log(level, "%s", json.dumps(record, default=str))
+    listener = _event_listener.get()
+    if listener is not None:
+        try:
+            listener(record)
+        except Exception:
+            logger.exception("Execution event listener failed; continuing workflow.")
     return record

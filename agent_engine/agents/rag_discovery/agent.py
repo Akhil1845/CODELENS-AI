@@ -8,6 +8,7 @@ from agent_engine.agents.base_specialist import (
     IntelligenceSubsetAgent,
     flatten_evidence,
     missing_workspace_output,
+    run_blocking,
 )
 from agent_engine.tools.shared_tools import SharedAgentToolbox
 from shared.contracts.agent_interface import AgentInput, AgentOutput
@@ -30,14 +31,14 @@ class RagDiscoveryAgent(IntelligenceSubsetAgent):
         if not agent_input.project_path or not path.exists():
             return missing_workspace_output(self.descriptor.agent_id, agent_input)
 
-        report = self.resolve_intelligence(agent_input)
-        summary = self.toolbox.knowledge.ingest_project(agent_input.project_id, path)
+        report = await run_blocking(self.resolve_intelligence, agent_input)
+        summary = await run_blocking(
+            self.toolbox.knowledge.ingest_project, agent_input.project_id, path
+        )
 
         if summary.errors:
             status = (
-                AgentStatus.PARTIALLY_COMPLETED
-                if summary.indexed_files > 0
-                else AgentStatus.FAILED
+                AgentStatus.PARTIALLY_COMPLETED if summary.indexed_files > 0 else AgentStatus.FAILED
             )
         else:
             status = AgentStatus.COMPLETED

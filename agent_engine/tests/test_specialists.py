@@ -1,4 +1,4 @@
-"""Focused unit tests covering all 14 specialist agents and named workflows."""
+"""Focused unit tests covering all 15 specialist agents and named workflows."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import pytest
 
 from agent_engine.agents.agent_discovery.agent import AgentDiscoveryAgent
 from agent_engine.agents.code_analysis.agent import CodeAnalysisAgent
+from agent_engine.agents.code_generation.agent import CodeGenerationAgent
 from agent_engine.agents.code_review.agent import CodeReviewAgent
 from agent_engine.agents.debugging.agent import DebuggingAgent
 from agent_engine.agents.devops.agent import DevOpsAgent
@@ -237,9 +238,7 @@ async def test_security_testing_and_devops_agents_report_real_status(tmp_path: P
 
     toolbox = SharedAgentToolbox(security_qa=sec_mock, devops=devops_mock)
 
-    sec_out = await SecurityAgent(toolbox=toolbox).execute(
-        _make_input(project_path=str(tmp_path))
-    )
+    sec_out = await SecurityAgent(toolbox=toolbox).execute(_make_input(project_path=str(tmp_path)))
     assert sec_out.status == AgentStatus.BLOCKED
     assert sec_out.errors
     assert sec_out.metadata["scanners_unavailable"] == {"bandit": "not installed"}
@@ -409,3 +408,246 @@ async def test_full_default_workflow_executes_all_twelve_agents(tmp_path: Path) 
     assert set(result["agent_outputs"].keys()) == expected
     assert result["evaluation_summary"]["agents_executed"] == len(expected)
     assert result["evaluation_summary"]["contract_invalid_count"] == 0
+
+
+async def test_blocking_domain_call_does_not_defeat_orchestrator_timeout(tmp_path: Path) -> None:
+    import time
+
+    from agent_engine.orchestrator.graph import CentralOrchestrator as _Orchestrator
+
+    intelligence = MagicMock()
+
+    def _slow_analyze(project_id: str, path: Path) -> IntelligenceReport:
+        time.sleep(1.5)
+        return IntelligenceReport(project_id=project_id, project_path=str(path))
+
+    intelligence.analyze_project.side_effect = _slow_analyze
+    registry = AgentRegistry()
+    registry.register(ProjectAnalysisAgent(toolbox=SharedAgentToolbox(intelligence=intelligence)))
+    orchestrator = _Orchestrator(registry=registry, default_timeout_seconds=0.2)
+
+    start = time.perf_counter()
+    result = await orchestrator.execute(
+        project_id="proj_blocking",
+        project_path=str(tmp_path),
+        instruction="Analyze project",
+        requested_agents=["project_analysis"],
+    )
+    elapsed = time.perf_counter() - start
+
+    output = result["agent_outputs"]["project_analysis"]
+    assert output["status"] == AgentStatus.FAILED.value
+    assert output["metadata"]["timed_out"] is True
+    assert elapsed < 1.2
+
+
+async def test_code_generation_proposes_diffs_without_writing(tmp_path: Path) -> None:
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    llm_text = "```python path=calc.py\ndef add(a, b):\n    return a + b\n```\nFix operator.\n"
+    provider = _RecordingProvider(
+        response={"available": True, "provider": "ollama", "model": "m", "text": llm_text}
+    )
+    knowledge_mock = MagicMock()
+    knowledge_mock.retrieve_context.return_value = RetrievalResponse(
+        project_id="proj_spec_1", query="q"
+    )
+    toolbox = SharedAgentToolbox(
+        knowledge=knowledge_mock,
+        model_router=ModelRouter(adapters=[provider], default_provider="ollama"),
+    )
+    ctx = {
+        "agent_outputs": {
+            "debugging": {
+                "status": "completed",
+                "summary": "add() subtracts",
+                "findings": [{"title": "Wrong operator", "description": "uses -"}],
+            }
+        }
+    }
+    out = await CodeGenerationAgent(toolbox=toolbox).execute(
+        _make_input(
+            project_path=str(tmp_path),
+            instruction="Fix add()",
+            context=ctx,
+            parameters={"target_files": ["calc.py", "../etc/passwd"]},
+        )
+    )
+    assert out.status == AgentStatus.PARTIALLY_COMPLETED
+    assert any("../etc/passwd" in e for e in out.errors)
+    change = out.artifacts["proposed_changes"][0]
+    assert change["file_path"] == "calc.py"
+    assert "+    return a + b" in change["diff"]
+    assert change["applied"] is False
+    assert out.metadata["requires_approval"] is True
+    assert "Wrong operator" in provider.calls[0]["prompt"]
+    assert "return a - b" in provider.calls[0]["prompt"]
+    assert (tmp_path / "calc.py").read_text(encoding="utf-8").endswith("a - b\n")
+
+
+async def test_code_generation_blocks_without_llm_and_fails_without_blocks(
+    tmp_path: Path,
+) -> None:
+    knowledge_mock = MagicMock()
+    knowledge_mock.retrieve_context.side_effect = RuntimeError("index missing")
+    failing = _RecordingProvider(
+        response=build_error_response(
+            provider="ollama", model="m", error="down", error_type="unreachable"
+        )
+    )
+    blocked = await CodeGenerationAgent(
+        toolbox=SharedAgentToolbox(
+            knowledge=knowledge_mock,
+            model_router=ModelRouter(adapters=[failing], default_provider="ollama"),
+        )
+    ).execute(_make_input(project_path=str(tmp_path), instruction="Add a helper"))
+    assert blocked.status == AgentStatus.BLOCKED
+    assert blocked.artifacts == {}
+    assert "down" in blocked.errors[-1]
+
+    no_blocks = await CodeGenerationAgent(
+        toolbox=SharedAgentToolbox(
+            knowledge=knowledge_mock,
+            model_router=ModelRouter(adapters=[_RecordingProvider()], default_provider="ollama"),
+        )
+    ).execute(_make_input(project_path=str(tmp_path), instruction="Add a helper"))
+    assert no_blocks.status == AgentStatus.FAILED
+    assert no_blocks.artifacts["proposed_changes"] == []
+    assert no_blocks.artifacts["raw_response"] == "synthesized-output"
+    assert "index missing" in no_blocks.metadata["warnings"][0]
+
+    missing = await CodeGenerationAgent().execute(_make_input(instruction="x"))
+    assert missing.status == AgentStatus.BLOCKED
+
+
+def test_bug_fix_workflow_orders_code_generation_after_review() -> None:
+    plan = resolve_workflow_agents("bug_fix")
+    assert plan.index("code_generation") > plan.index("code_review") > plan.index("debugging")
+
+
+async def test_debugging_maps_traceback_frames_to_project_source(tmp_path: Path) -> None:
+    from code_engine.service import CodeEngineService
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "calc.py").write_text(
+        "def div(a, b):\n    return a / b\n\n\nprint(div(1, 0))\n", encoding="utf-8"
+    )
+    traceback_text = (
+        "Traceback (most recent call last):\n"
+        f'  File "{tmp_path / "pkg" / "calc.py"}", line 5, in <module>\n'
+        "    print(div(1, 0))\n"
+        '  File "pkg/calc.py", line 2, in div\n'
+        "    return a / b\n"
+        '  File "/usr/lib/python3.12/outside.py", line 9, in other\n'
+        "    pass\n"
+        "ZeroDivisionError: division by zero\n"
+    )
+    toolbox = SharedAgentToolbox(code_engine=CodeEngineService())
+    out = await DebuggingAgent(toolbox=toolbox).execute(
+        _make_input(project_path=str(tmp_path), parameters={"traceback_text": traceback_text})
+    )
+    assert out.status == AgentStatus.COMPLETED
+    frames = out.artifacts["project_frames"]
+    assert [f["project_file"] for f in frames] == ["pkg/calc.py", "pkg/calc.py"]
+    assert out.artifacts["innermost_project_frame"]["line"] == 2
+    assert "return a / b" in frames[-1]["context"]
+    assert "pkg/calc.py:2" in out.summary
+
+
+async def test_testing_agent_interprets_supplied_pytest_report(tmp_path: Path) -> None:
+    from shared.schemas import TestRunReport
+
+    qa = MagicMock()
+    qa.run_tests.return_value = TestRunReport(
+        project_id="proj_spec_1",
+        runner="pytest",
+        executed=True,
+        status=EvidenceStatus.RUNTIME_VERIFIED,
+    )
+    qa.generate_test_drafts.return_value = {"drafts": []}
+    out = await QaTestingAgent(toolbox=SharedAgentToolbox(security_qa=qa)).execute(
+        _make_input(
+            project_path=str(tmp_path),
+            parameters={"test_report": "FAILED t.py::test_x - boom\n== 1 failed in 0.1s ==\n"},
+        )
+    )
+    analysis = out.artifacts["supplied_report_analysis"]
+    assert analysis["failed"] == 1
+    assert analysis["failures"][0]["test"] == "t.py::test_x"
+    assert "Supplied report: passed=0, failed=1" in out.summary
+
+    garbage = await QaTestingAgent(toolbox=SharedAgentToolbox(security_qa=qa)).execute(
+        _make_input(project_path=str(tmp_path), parameters={"test_report": "no summary"})
+    )
+    assert "no recognizable pytest summary" in garbage.errors[0]
+
+
+async def test_documentation_doc_types_fall_back_to_verified_facts() -> None:
+    failing = _RecordingProvider(
+        response=build_error_response(
+            provider="ollama", model="m", error="down", error_type="unreachable"
+        )
+    )
+    knowledge_mock = MagicMock()
+    knowledge_mock.retrieve_context.return_value = RetrievalResponse(
+        project_id="proj_spec_1", query="q"
+    )
+    toolbox = SharedAgentToolbox(
+        knowledge=knowledge_mock,
+        model_router=ModelRouter(adapters=[failing], default_provider="ollama"),
+    )
+    intel = {
+        "architecture_summary": "FastAPI service.",
+        "languages": [{"name": "Python"}],
+        "frameworks": [{"name": "FastAPI"}],
+    }
+    readme = await DocumentationAgent(toolbox=toolbox).execute(
+        _make_input(context={"intelligence_report": intel}, parameters={"doc_type": "readme"})
+    )
+    doc = readme.artifacts["documentation_markdown"]
+    assert readme.artifacts["doc_type"] == "readme"
+    assert "## Languages\n- Python" in doc and "## Frameworks\n- FastAPI" in doc
+    assert "Databases" not in doc
+    query = knowledge_mock.retrieve_context.call_args.args[1]
+    assert "usage" in query
+
+    unknown = await DocumentationAgent(toolbox=toolbox).execute(
+        _make_input(context={"intelligence_report": intel}, parameters={"doc_type": "poem"})
+    )
+    assert unknown.artifacts["doc_type"] == "summary"
+    assert unknown.status == AgentStatus.PARTIALLY_COMPLETED
+    assert "Unknown doc_type" in unknown.errors[0]
+
+
+async def test_code_review_merges_quality_duplication_and_security_findings() -> None:
+    knowledge_mock = MagicMock()
+    knowledge_mock.retrieve_context.return_value = RetrievalResponse(
+        project_id="proj_spec_1", query="q"
+    )
+    ctx = {
+        "agent_outputs": {
+            "code_analysis": {
+                "status": "completed",
+                "findings": [
+                    {"category": "duplicate_code", "title": "dup"},
+                    {"category": "syntax_error", "title": "bad"},
+                    {"category": "inventory", "title": "ignored"},
+                ],
+            },
+            "rag_discovery": {"status": "completed"},
+            "security": {
+                "status": "completed",
+                "findings": [{"category": "secret_exposure", "title": "key"}],
+            },
+        }
+    }
+    out = await CodeReviewAgent(toolbox=SharedAgentToolbox(knowledge=knowledge_mock)).execute(
+        _make_input(context=ctx)
+    )
+    assert out.status == AgentStatus.COMPLETED
+    assert out.artifacts["category_counts"] == {
+        "duplicate_code": 1,
+        "syntax_error": 1,
+        "secret_exposure": 1,
+    }
+    assert len(out.artifacts["security_concerns"]) == 1
+    assert "1 security concern(s)" in out.summary

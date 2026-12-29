@@ -202,17 +202,38 @@ class AgentRunRequest(BaseModel):
     project_id: str
     instruction: str = Field(min_length=1, max_length=4000)
     agents: list[str] | None = None
+    workflow_name: str | None = Field(default=None, max_length=64)
+    auto_route: bool = False
+    provider: str | None = Field(default=None, max_length=64)
+    model: str | None = Field(default=None, max_length=200)
+    max_retries: int | None = Field(default=None, ge=0, le=5)
+    timeout_seconds: float | None = Field(default=None, gt=0.0, le=600.0)
     parameters: dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentRunResponse(BaseModel):
     execution_id: str
     project_id: str
+    task_id: str | None = None
+    thread_id: str | None = None
     status: AgentStatus
+    routing_reason: str = ""
     execution_plan: list[str]
     agent_outputs: dict[str, Any]
     summary: str
     errors: list[str] = Field(default_factory=list)
+    awaiting_approval: bool = False
+    approval_gate: dict[str, Any] = Field(default_factory=dict)
+    pending_actions: list[dict[str, Any]] = Field(default_factory=list)
+    fix_verification: dict[str, Any] = Field(default_factory=dict)
+    progress: dict[str, Any] = Field(default_factory=dict)
+    evaluation_summary: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentApprovalRequest(BaseModel):
+    approved: bool
+    actor: str | None = Field(default=None, max_length=200)
+    reason: str | None = Field(default=None, max_length=2000)
 
 
 class CodeExecuteRequest(BaseModel):

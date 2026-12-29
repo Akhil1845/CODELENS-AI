@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any
 
@@ -126,7 +127,7 @@ class _FakeProviderAdapter(LLMProviderAdapter):
 def test_agent_registry_and_topological_plan() -> None:
     registry = register_default_agents(AgentRegistry())
     descriptors = registry.list_descriptors()
-    assert len(descriptors) == 14
+    assert len(descriptors) == 15
 
     plan = registry.resolve_execution_plan(["documentation", "code_review"])
     assert plan.index("project_analysis") < plan.index("rag_discovery")
@@ -428,8 +429,16 @@ async def test_human_approval_gate_stateless_and_checkpointer_interrupt() -> Non
         parameters={"require_approval": True},
         thread_id="approval-thread-1",
     )
-    assert "__interrupt__" in paused
+    assert "__interrupt__" not in paused
+    assert paused["status"] == AgentStatus.BLOCKED.value
+    assert paused["approval_status"] == ApprovalStatus.PENDING.value
+    assert paused["awaiting_approval"] is True
+    assert paused["thread_id"] == "approval-thread-1"
+    assert paused["approval_gate"]["requires_approval"] is True
     assert ran == []
+
+    with pytest.raises(ValueError, match="No workflow is awaiting approval"):
+        await interrupting.resume_approval(thread_id="unknown-thread", approved=True)
 
     resumed = await interrupting.resume_approval(
         thread_id="approval-thread-1",
@@ -477,7 +486,7 @@ async def test_auto_routing_executes_only_selected_agents(tmp_path: Path) -> Non
         requested_agents=None,
         parameters={"auto_route": True},
     )
-    assert result["routing_reason"] == "capability_keyword_routing"
+    assert result["routing_reason"] == "intent:architecture_review"
     assert "project_analysis" in result["agent_outputs"]
     assert "devops" not in result["agent_outputs"]
     assert "documentation" not in result["agent_outputs"]
@@ -515,3 +524,493 @@ async def test_langgraph_orchestrator_end_to_end(tmp_path: Path) -> None:
     assert result["agent_outputs"]["project_analysis"]["status"] == AgentStatus.COMPLETED.value
     assert result["agent_outputs"]["code_analysis"]["evaluation"]["contract_valid"] is True
     assert result["evaluation_summary"]["agents_executed"] == len(result["agent_outputs"])
+    # Read-only DevOps inspection must keep approval fields consistent.
+    assert result["approval_required"] is False
+    assert result["approval_status"] == ApprovalStatus.APPROVED.value
+    assert result["approval_gate"]["requires_approval"] is False
+    assert result["agent_outputs"]["devops"]["metadata"]["requires_approval"] is True
+
+
+async def test_model_router_preserves_preferred_error_type_on_fallback_failure() -> None:
+    ollama = _FakeProviderAdapter(
+        "ollama",
+        configured=True,
+        default_model="llama3.2",
+        response=build_error_response(
+            provider="ollama",
+            model="llama3.2",
+            error="connection refused",
+            error_type="unreachable",
+        ),
+    )
+    openai = _FakeProviderAdapter("openai", configured=False, default_model="gpt-4o-mini")
+    anthropic = _FakeProviderAdapter("anthropic", configured=False, default_model="claude-test")
+    router = ModelRouter(adapters=[ollama, openai, anthropic], default_provider="ollama")
+
+    res = await router.generate("hello", provider="ollama", allow_fallback=True)
+    assert res["available"] is False
+    assert res["provider"] == "ollama"
+    assert res["error_type"] == "unreachable"
+    assert [(a["provider"], a["error_type"]) for a in res["attempts"]] == [
+        ("ollama", "unreachable"),
+        ("openai", "not_configured"),
+        ("anthropic", "not_configured"),
+    ]
+
+
+class _CustomExecuteAgent(_StubAgent):
+    """Agent overriding execute() without populating metadata provenance."""
+
+    async def execute(self, agent_input: AgentInput) -> AgentOutput:
+        return AgentOutput(
+            agent_id=self.descriptor.agent_id,
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            summary="Executed custom override.",
+        )
+
+
+async def test_custom_execute_metadata_builtin_deps_rag_partial_and_wall_clock() -> None:
+    order: list[str] = []
+
+    async def _sleep_worker(agent_input: AgentInput, name: str, delay: float) -> AgentOutput:
+        order.append(f"start:{name}")
+        await asyncio.sleep(delay)
+        order.append(f"end:{name}")
+        return AgentOutput(
+            agent_id=name,
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            summary=f"Done {name}.",
+        )
+
+    async def _proj(agent_input: AgentInput) -> AgentOutput:
+        return AgentOutput(
+            agent_id="project_analysis",
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            summary="Analyzed.",
+        )
+
+    async def _rag_partial(agent_input: AgentInput) -> AgentOutput:
+        return AgentOutput(
+            agent_id="rag_discovery",
+            status=AgentStatus.PARTIALLY_COMPLETED,
+            project_id=agent_input.project_id,
+            errors=["1 file skipped"],
+            summary="Partially indexed.",
+            artifacts={"indexing_summary": {"indexed_files": 2}},
+        )
+
+    async def _sec(agent_input: AgentInput) -> AgentOutput:
+        return await _sleep_worker(agent_input, "security", 0.15)
+
+    async def _test(agent_input: AgentInput) -> AgentOutput:
+        return await _sleep_worker(agent_input, "testing", 0.15)
+
+    async def _code(agent_input: AgentInput) -> AgentOutput:
+        order.append("run:code_analysis")
+        return AgentOutput(
+            agent_id="code_analysis",
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            summary="Ran after security.",
+        )
+
+    registry = AgentRegistry()
+    registry.register(_StubAgent("project_analysis", fn=_proj))
+    registry.register(_StubAgent("rag_discovery", depends_on=["project_analysis"], fn=_rag_partial))
+    registry.register(
+        _StubAgent("security", depends_on=["project_analysis"], supports_parallel=True, fn=_sec)
+    )
+    registry.register(
+        _StubAgent("testing", depends_on=["project_analysis"], supports_parallel=True, fn=_test)
+    )
+    # Built-in parallel specialist depending on another built-in parallel specialist.
+    registry.register(
+        _StubAgent(
+            "code_analysis",
+            depends_on=["project_analysis", "security"],
+            supports_parallel=True,
+            fn=_code,
+        )
+    )
+    registry.register(
+        _CustomExecuteAgent("custom_exec", supports_parallel=True, owner_module="custom_mod")
+    )
+
+    orchestrator = CentralOrchestrator(registry=registry)
+    result = await orchestrator.execute(
+        project_id="proj_edge_cases",
+        project_path=None,
+        instruction="Verify edge cases",
+        requested_agents=[
+            "project_analysis",
+            "rag_discovery",
+            "security",
+            "testing",
+            "code_analysis",
+            "custom_exec",
+        ],
+    )
+
+    # Built-in dependency respected (code_analysis waited for security).
+    assert order.index("end:security") < order.index("run:code_analysis")
+    # Partial RAG indexing with indexed_files > 0 sets rag_indexed=True.
+    assert result["rag_indexed"] is True
+    # Custom execute() override still receives metadata provenance from orchestrator.
+    custom_meta = result["agent_outputs"]["custom_exec"]["metadata"]
+    assert custom_meta["task_id"] == result["task_id"]
+    assert custom_meta["correlation_id"] == result["task_id"]
+    assert custom_meta["owner_module"] == "custom_mod"
+    # Wall-clock duration reflects parallel overlap (less than sum of 0.15s + 0.15s).
+    sum_agent_times = sum(out["execution_time"] for out in result["agent_outputs"].values())
+    assert result["total_execution_time"] < sum_agent_times
+    assert result["evaluation_summary"]["total_execution_time"] == result["total_execution_time"]
+
+
+async def test_rag_partial_without_indexed_files_stays_unindexed() -> None:
+    async def _rag_empty(agent_input: AgentInput) -> AgentOutput:
+        return AgentOutput(
+            agent_id="rag_discovery",
+            status=AgentStatus.PARTIALLY_COMPLETED,
+            project_id=agent_input.project_id,
+            errors=["parse failed"],
+            summary="No files indexed.",
+            artifacts={"indexing_summary": {"indexed_files": 0}},
+        )
+
+    registry = AgentRegistry()
+    registry.register(_StubAgent("rag_discovery", fn=_rag_empty))
+    orchestrator = CentralOrchestrator(registry=registry)
+    result = await orchestrator.execute(
+        project_id="proj_rag_zero",
+        project_path=None,
+        instruction="Test empty partial RAG",
+        requested_agents=["rag_discovery"],
+    )
+    assert result["rag_indexed"] is False
+
+
+
+
+async def test_agent_outputs_carry_task_id() -> None:
+    registry = AgentRegistry()
+    registry.register(_StubAgent("alpha"))
+
+    async def _boom(agent_input: AgentInput) -> AgentOutput:
+        raise RuntimeError("explode")
+
+    registry.register(_StubAgent("beta", fn=_boom))
+    orchestrator = CentralOrchestrator(registry=registry)
+    result = await orchestrator.execute(
+        project_id="proj_task_ids",
+        project_path=None,
+        instruction="Run stubs",
+        requested_agents=["alpha", "beta"],
+    )
+    task_id = result["task_id"]
+    assert result["agent_outputs"]["alpha"]["task_id"] == task_id
+    assert result["agent_outputs"]["beta"]["task_id"] == task_id
+    assert result["agent_outputs"]["beta"]["status"] == AgentStatus.FAILED.value
+
+
+def test_model_router_registers_all_supported_providers() -> None:
+    router = ModelRouter()
+    assert set(router.list_providers()) == {
+        "ollama",
+        "openai",
+        "anthropic",
+        "gemini",
+        "groq",
+        "huggingface",
+    }
+
+
+class _RecordingAdapter:
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self.calls: list[str | None] = []
+
+    @property
+    def provider_name(self) -> str:
+        return self._name
+
+    @property
+    def default_model(self) -> str:
+        return f"{self._name}-default"
+
+    def is_configured(self) -> bool:
+        return True
+
+    async def check_availability(self) -> dict[str, Any]:
+        return {"provider": self._name, "configured": True}
+
+    async def generate(self, prompt: str, *, model: str | None = None, **_: Any) -> dict[str, Any]:
+        self.calls.append(model)
+        return {"available": True, "provider": self._name, "model": model, "text": "ok"}
+
+
+async def test_model_router_complexity_profiles_and_offline_mode() -> None:
+    ollama = _RecordingAdapter("ollama")
+    groq = _RecordingAdapter("groq")
+    router = ModelRouter(
+        adapters=[ollama, groq],  # type: ignore[list-item]
+        default_provider="ollama",
+        complexity_routes={"code": "groq:llama-3.3-70b", "simple": "ollama:llama3.2:3b"},
+        offline_only=False,
+    )
+    assert router.resolve_route(task_type="code_generation") == ("groq", "llama-3.3-70b")
+    assert router.resolve_route(task_type="documentation") == ("ollama", "llama3.2:3b")
+    assert router.resolve_route(task_type="debugging") == ("ollama", None)
+    assert router.resolve_route(task_type="code_generation", provider="ollama") == (
+        "ollama",
+        None,
+    )
+
+    routed = await router.generate("x", task_type="code_generation", allow_fallback=False)
+    assert routed["provider"] == "groq"
+    assert groq.calls == ["llama-3.3-70b"]
+
+    offline = await router.generate("x", task_type="code_generation", offline=True)
+    assert offline["available"] is True
+    assert offline["provider"] == "ollama"
+    assert groq.calls == ["llama-3.3-70b"]
+
+    refused = await router.generate("x", provider="groq", offline=True)
+    assert refused["available"] is False
+    assert refused["error_type"] == "not_configured"
+    assert "Offline mode" in refused["error"]
+    assert groq.calls == ["llama-3.3-70b"]
+
+
+async def test_run_after_orders_without_pulling_agents_into_plan() -> None:
+    order: list[str] = []
+
+    def _recorder(name: str) -> Any:
+        async def _fn(agent_input: AgentInput) -> AgentOutput:
+            seen = sorted((agent_input.context.get("agent_outputs") or {}).keys())
+            order.append(f"{name}:{','.join(seen)}")
+            return AgentOutput(
+                agent_id=name, status=AgentStatus.COMPLETED, project_id=agent_input.project_id
+            )
+
+        return _fn
+
+    registry = AgentRegistry()
+    second = _StubAgent("second", fn=_recorder("second"))
+    second.descriptor.run_after.append("first")
+    registry.register(second)
+    registry.register(_StubAgent("first", fn=_recorder("first")))
+    orchestrator = CentralOrchestrator(registry=registry)
+
+    both = await orchestrator.execute(
+        project_id="proj_run_after",
+        project_path=None,
+        instruction="ordered",
+        requested_agents=["second", "first"],
+    )
+    assert both["status"] == AgentStatus.COMPLETED.value
+    assert order == ["first:", "second:first"]
+
+    order.clear()
+    alone = await orchestrator.execute(
+        project_id="proj_run_after",
+        project_path=None,
+        instruction="alone",
+        requested_agents=["second"],
+    )
+    assert alone["execution_plan"] == ["second"]
+    assert order == ["second:"]
+
+
+def test_classify_intent_maps_requests_to_workflows() -> None:
+    from agent_engine.orchestrator.intent import classify_intent
+
+    cases = {
+        "Find bugs in my project and fix them": "bug_fix",
+        "Implement a function that parses CSV": "code_generation",
+        "Check for leaked secrets": "security_audit",
+        "Here is a traceback, help me": "debugging",
+        "Increase test coverage": "testing",
+        "Review my code quality": "code_review",
+        "Generate a README": "documentation",
+        "Prepare docker deployment": "deployment_readiness",
+        "Scaffold a new project": "project_generation",
+        "Explain the tech stack": "architecture_review",
+        "Where is the login handled?": "rag_assistant",
+    }
+    for text, expected in cases.items():
+        assert classify_intent(text).workflow_name == expected, text
+    assert classify_intent("hello there").workflow_name is None
+    assert "fix" in classify_intent("fix the crash").matched_terms
+
+
+async def test_auto_route_falls_back_to_capabilities_without_intent() -> None:
+    registry = AgentRegistry()
+    registry.register(_StubAgent("security"))
+    orchestrator = CentralOrchestrator(registry=registry)
+    result = await orchestrator.execute(
+        project_id="proj_intent_fallback",
+        project_path=None,
+        instruction="Run an OWASP security audit",
+        parameters={"auto_route": True},
+    )
+    assert result["routing_reason"] == "capability_keyword_routing"
+    assert list(result["agent_outputs"]) == ["security"]
+
+
+async def test_retry_and_timeout_parameters_override_defaults() -> None:
+    attempts: list[int] = []
+
+    async def _flaky(agent_input: AgentInput) -> AgentOutput:
+        attempts.append(1)
+        await asyncio.sleep(0.5 if len(attempts) == 1 else 0)
+        return AgentOutput(
+            agent_id="flaky", status=AgentStatus.COMPLETED, project_id=agent_input.project_id
+        )
+
+    registry = AgentRegistry()
+    registry.register(_StubAgent("flaky", fn=_flaky))
+    result = await CentralOrchestrator(registry=registry).execute(
+        project_id="proj_param_retry",
+        project_path=None,
+        instruction="flaky",
+        requested_agents=["flaky"],
+        parameters={"max_retries": 1, "timeout_seconds": 0.1},
+    )
+    assert result["retry_config"]["max_retries"] == 1
+    assert result["retry_config"]["default_timeout_seconds"] == 0.1
+    assert result["agent_outputs"]["flaky"]["status"] == AgentStatus.COMPLETED.value
+    assert len(attempts) == 2
+
+
+async def test_aggregate_lists_unapplied_proposals_as_pending_actions() -> None:
+    async def _propose(agent_input: AgentInput) -> AgentOutput:
+        return AgentOutput(
+            agent_id="code_generation",
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+            artifacts={"proposed_changes": [{"file_path": "a.py", "diff": "+x"}]},
+            metadata={"requires_approval": True, "approval_action": "apply_code_patch"},
+        )
+
+    registry = AgentRegistry()
+    registry.register(_StubAgent("code_generation", fn=_propose))
+    registry.register(_StubAgent("testing"))
+    result = await CentralOrchestrator(registry=registry).execute(
+        project_id="proj_pending",
+        project_path=None,
+        instruction="fix",
+        requested_agents=["code_generation", "testing"],
+    )
+    assert result["pending_actions"] == [
+        {
+            "agent_id": "code_generation",
+            "action": "apply_code_patch",
+            "files": ["a.py"],
+            "requires_approval": True,
+            "applied": False,
+        }
+    ]
+    assert result["fix_verification"]["status"] == "not_verified"
+    assert result["fix_verification"]["tests_ran_on_unmodified_workspace"] is True
+    assert "Pending approval" in result["summary"]
+
+    plain = await CentralOrchestrator(registry=registry).execute(
+        project_id="proj_pending",
+        project_path=None,
+        instruction="test",
+        requested_agents=["testing"],
+    )
+    assert plain["pending_actions"] == []
+    assert plain["fix_verification"] == {}
+
+
+async def test_on_event_streams_progress_and_listener_errors_are_contained() -> None:
+    registry = AgentRegistry()
+    registry.register(_StubAgent("alpha"))
+    registry.register(_StubAgent("beta"))
+    seen: list[str] = []
+    result = await CentralOrchestrator(registry=registry).execute(
+        project_id="proj_progress",
+        project_path=None,
+        instruction="stream",
+        requested_agents=["alpha", "beta"],
+        on_event=lambda event: seen.append(event["event"]),
+    )
+    assert seen[0] == "workflow_started" and seen[-1] == "workflow_completed"
+    assert seen.count("agent_completed") == 2
+    assert result["progress"]["finished_agents"] == 2
+    assert result["progress"]["percent"] == 100.0
+
+    def _broken(_: dict[str, Any]) -> None:
+        raise RuntimeError("listener down")
+
+    ok = await CentralOrchestrator(registry=registry).execute(
+        project_id="proj_progress",
+        project_path=None,
+        instruction="stream",
+        requested_agents=["alpha"],
+        on_event=_broken,
+    )
+    assert ok["status"] == AgentStatus.COMPLETED.value
+
+
+async def test_agent_memory_feeds_previous_runs_into_agent_context() -> None:
+    from agent_engine.memory.agent_memory import AgentMemory
+
+    seen_memory: list[list[dict[str, Any]]] = []
+
+    async def _capture(agent_input: AgentInput) -> AgentOutput:
+        seen_memory.append(list(agent_input.context.get("memory") or []))
+        return AgentOutput(
+            agent_id="alpha", status=AgentStatus.COMPLETED, project_id=agent_input.project_id
+        )
+
+    registry = AgentRegistry()
+    registry.register(_StubAgent("alpha", fn=_capture))
+    memory = AgentMemory(max_runs=2)
+    orchestrator = CentralOrchestrator(registry=registry, memory=memory)
+    for i in range(3):
+        await orchestrator.execute(
+            project_id="proj_memory",
+            project_path=None,
+            instruction=f"run {i}",
+            requested_agents=["alpha"],
+        )
+    assert seen_memory[0] == []
+    assert seen_memory[1][0]["instruction"] == "run 0"
+    assert seen_memory[1][0]["agent_statuses"] == {"alpha": AgentStatus.COMPLETED.value}
+    assert [r["instruction"] for r in memory.recent("proj_memory")] == ["run 1", "run 2"]
+    assert memory.recent("other_project") == []
+
+
+async def test_independent_specialists_run_as_parallel_langgraph_branches() -> None:
+    async def _slow(agent_input: AgentInput) -> AgentOutput:
+        await asyncio.sleep(0.3)
+        return AgentOutput(
+            agent_id=str(agent_input.parameters.get("_agent", "x")),
+            status=AgentStatus.COMPLETED,
+            project_id=agent_input.project_id,
+        )
+
+    registry = AgentRegistry()
+    for aid in ("branch_a", "branch_b", "branch_c"):
+        registry.register(_StubAgent(aid, fn=_slow))
+    orchestrator = CentralOrchestrator(registry=registry)
+    graph_nodes = set(orchestrator._graph.get_graph().nodes)
+    assert {"run_specialist", "join_specialists"} <= graph_nodes
+    assert "parallel_specialists" not in graph_nodes
+
+    started = time.perf_counter()
+    result = await orchestrator.execute(
+        project_id="proj_fanout",
+        project_path=None,
+        instruction="fan out",
+        requested_agents=["branch_c", "branch_a", "branch_b"],
+    )
+    elapsed = time.perf_counter() - started
+    assert set(result["agent_outputs"]) == {"branch_a", "branch_b", "branch_c"}
+    assert elapsed < 0.8
+    assert "branch_results" not in result or result["branch_results"] == []

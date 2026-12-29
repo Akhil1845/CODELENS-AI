@@ -6,6 +6,7 @@ from agent_engine.agents.base_specialist import (
     IntelligenceSubsetAgent,
     flatten_evidence,
     missing_workspace_output,
+    run_blocking,
 )
 from agent_engine.tools.shared_tools import SharedAgentToolbox
 from shared.contracts.agent_interface import AgentInput, AgentOutput
@@ -26,13 +27,8 @@ class TechnologyDetectionAgent(IntelligenceSubsetAgent):
     async def run(self, agent_input: AgentInput) -> AgentOutput:
         if not self.has_cached_or_workspace(agent_input):
             return missing_workspace_output(self.descriptor.agent_id, agent_input)
-        report = self.resolve_intelligence(agent_input)
-        matches = (
-            report.languages
-            + report.frameworks
-            + report.databases
-            + report.infrastructure
-        )
+        report = await run_blocking(self.resolve_intelligence, agent_input)
+        matches = report.languages + report.frameworks + report.databases + report.infrastructure
         return AgentOutput(
             agent_id=self.descriptor.agent_id,
             status=AgentStatus.COMPLETED,

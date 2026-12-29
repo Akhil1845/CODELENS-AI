@@ -167,14 +167,64 @@ export interface AgentDescriptor {
   supports_parallel: boolean;
 }
 
+export interface AgentRunRequest {
+  project_id: string;
+  instruction: string;
+  agents?: string[];
+  workflow_name?: string;
+  auto_route?: boolean;
+  provider?: string;
+  model?: string;
+  max_retries?: number;
+  timeout_seconds?: number;
+  parameters?: Record<string, unknown>;
+}
+
+export interface AgentPendingAction {
+  agent_id: string;
+  action: string;
+  files: string[];
+  requires_approval: boolean;
+  applied: boolean;
+}
+
+export interface AgentRunProgress {
+  total_agents: number;
+  finished_agents: number;
+  percent: number;
+  last_event?: string | null;
+}
+
 export interface AgentRunResponse {
   execution_id: string;
   project_id: string;
+  task_id?: string | null;
+  thread_id?: string | null;
   status: string;
+  routing_reason?: string;
   execution_plan: string[];
   agent_outputs: Record<string, Record<string, unknown>>;
   summary: string;
   errors: string[];
+  awaiting_approval?: boolean;
+  approval_gate?: Record<string, unknown>;
+  pending_actions?: AgentPendingAction[];
+  fix_verification?: Record<string, unknown>;
+  progress?: AgentRunProgress;
+  evaluation_summary?: Record<string, unknown>;
+}
+
+export interface AgentExecutionEvent {
+  task_id: string;
+  project_id: string;
+  node: string;
+  event: string;
+  status?: string | null;
+  agent_id?: string | null;
+  attempt?: number | null;
+  duration_seconds?: number | null;
+  details?: Record<string, unknown>;
+  timestamp?: string;
 }
 
 export interface DevOpsActionProposal {

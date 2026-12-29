@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +11,15 @@ from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolb
 from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
 from shared.enums import AgentStatus
 from shared.schemas import EvidenceItem, Finding, IntelligenceReport
+
+
+async def run_blocking[T](func: Callable[..., T], /, *args: Any, **kwargs: Any) -> T:
+    """Run a synchronous domain-module call in a worker thread.
+
+    Keeps the event loop free so orchestrator timeouts and parallel agents are honored
+    even when the underlying module performs blocking filesystem or subprocess work.
+    """
+    return await asyncio.to_thread(func, *args, **kwargs)
 
 
 class IntelligenceSubsetAgent(BaseAgent):
@@ -107,7 +118,9 @@ def extract_llm_options(agent_input: AgentInput) -> dict[str, Any]:
     raw_temp = params.get("temperature")
     temperature = float(raw_temp) if isinstance(raw_temp, int | float) else 0.1
     allow_fallback = params.get("allow_fallback", True)
+    offline = params.get("offline")
     return {
+        "offline": bool(offline) if offline is not None else None,
         "provider": str(provider) if provider else None,
         "model": str(model) if model else None,
         "temperature": temperature,
