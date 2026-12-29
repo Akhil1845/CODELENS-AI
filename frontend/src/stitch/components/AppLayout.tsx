@@ -347,7 +347,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="flex-1 p-md lg:p-lg max-w-6xl w-full flex flex-col gap-lg">
+        <main className="flex-1 p-md lg:p-lg max-w-6xl w-full mx-auto flex flex-col gap-lg">
           {children}
         </main>
       </div>
