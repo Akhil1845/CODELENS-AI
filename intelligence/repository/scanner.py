@@ -99,6 +99,10 @@ _ADDITIONAL_CODE_EXTENSIONS: dict[str, tuple[str, str]] = {
     ".sass": ("sass", "code"),
     ".vue": ("vue", "code"),
     ".svelte": ("svelte", "code"),
+    ".mjs": ("javascript", "code"),
+    ".cjs": ("javascript", "code"),
+    ".mts": ("typescript", "code"),
+    ".cts": ("typescript", "code"),
     ".tf": ("terraform", "infrastructure"),
 }
 
@@ -139,6 +143,11 @@ DEFAULT_SPECIAL_FILENAMES: dict[str, tuple[str, str]] = {
     "render.yml": ("yaml", "infrastructure"),
     ".gitignore": ("gitignore", "config"),
     ".dockerignore": ("dockerignore", "config"),
+    # Project-local MCP configuration files
+    ".mcp.json": ("json", "config"),
+    "mcp.json": ("json", "config"),
+    "mcp_config.json": ("json", "config"),
+    "claude_desktop_config.json": ("json", "config"),
 }
 
 # Prefix rules for special filenames carrying suffixes (e.g., Dockerfile.backend).
@@ -542,6 +551,106 @@ def scan_repository(
 
             if _should_ignore_dir(dname, ignored_names):
                 ignored_found.append(rel_dir)
+                # Allowlist only .vscode/mcp.json without scanning other .vscode/ contents.
+                if (
+                    ignored_dirs is None
+                    and dname.lower() == ".vscode"
+                    and not _is_link_or_junction(candidate_dir)
+                ):
+                    try:
+                        safe_vscode_dir = safe_resolve_path(root, candidate_dir)
+                    except (PathTraversalError, OSError, RuntimeError):
+                        safe_vscode_dir = None
+                    if safe_vscode_dir is not None:
+                        vscode_mcp = safe_vscode_dir / "mcp.json"
+                        if _is_link_or_junction(vscode_mcp):
+                            vscode_mcp_ok = False
+                        else:
+                            try:
+                                vscode_mcp_ok = vscode_mcp.exists()
+                            except (OSError, RuntimeError):
+                                vscode_mcp_ok = False
+                        if vscode_mcp_ok:
+                            rel_mcp = vscode_mcp.relative_to(root).as_posix()
+                            try:
+                                safe_mcp = safe_resolve_path(root, vscode_mcp)
+                            except PathTraversalError:
+                                skipped.append(
+                                    SkippedFileRecord(
+                                        relative_path=rel_mcp,
+                                        filename="mcp.json",
+                                        extension=".json",
+                                        size_bytes=None,
+                                        category="config",
+                                        is_readable=False,
+                                        is_special_file=True,
+                                        status="skipped",
+                                        reason="path_escape",
+                                        detail="Resolved path escapes project root.",
+                                    )
+                                )
+                            except (OSError, RuntimeError) as exc:
+                                detail = f"Unable to resolve path ({type(exc).__name__})."
+                                skipped.append(
+                                    SkippedFileRecord(
+                                        relative_path=rel_mcp,
+                                        filename="mcp.json",
+                                        extension=".json",
+                                        size_bytes=None,
+                                        category="config",
+                                        is_readable=False,
+                                        is_special_file=True,
+                                        status="error",
+                                        reason="resolve_error",
+                                        detail=detail,
+                                    )
+                                )
+                                errors.append(f"{rel_mcp}: {detail}")
+                            else:
+                                content, size_bytes, err_reason, err_detail = _read_text_safely(
+                                    safe_mcp, resolved_max_bytes
+                                )
+                                if err_reason is not None or content is None:
+                                    is_error = err_reason in {"stat_error", "read_error"}
+                                    skipped.append(
+                                        SkippedFileRecord(
+                                            relative_path=rel_mcp,
+                                            filename="mcp.json",
+                                            extension=".json",
+                                            size_bytes=size_bytes,
+                                            category="config",
+                                            is_readable=err_reason == "oversized_file",
+                                            is_special_file=True,
+                                            status="error" if is_error else "skipped",
+                                            reason=err_reason or "read_error",
+                                            detail=err_detail,
+                                        )
+                                    )
+                                    if is_error:
+                                        errors.append(f"{rel_mcp}: {err_detail}")
+                                else:
+                                    line_count = content.count("\n") + (1 if content else 0)
+                                    scanned.append(
+                                        ScannedFile(
+                                            relative_path=rel_mcp,
+                                            absolute_path=safe_mcp,
+                                            extension=".json",
+                                            language="json",
+                                            line_count=line_count,
+                                            content=content,
+                                            filename="mcp.json",
+                                            size_bytes=(
+                                                size_bytes
+                                                if size_bytes is not None
+                                                else len(content.encode("utf-8"))
+                                            ),
+                                            category="config",
+                                            is_readable=True,
+                                            is_special_file=True,
+                                            scan_status="scanned",
+                                        )
+                                    )
+                                    ext_counter[".json"] += 1
                 continue
 
             if _is_link_or_junction(candidate_dir):

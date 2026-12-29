@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass, field
 from typing import Any
 
 from intelligence.discovery.dependencies.usage_analyzer import DependencyUsageReport
+from intelligence.evidence.collector import format_evidence_source, normalize_line_number
 from shared.enums import EvidenceStatus, SeverityLevel
 from shared.schemas import EvidenceItem, Finding, IntelligenceReport, TechnologyMatch
 
@@ -13,6 +15,28 @@ _MAX_NOTABLE_DEPENDENCY_FINDINGS = 5
 _MAX_UNDECLARED_PREVIEW = 20
 _MAX_INTERNAL_MODULES_PREVIEW = 30
 _MAX_SUMMARY_EVIDENCE_ITEMS = 10
+_MAX_COVERAGE_DIAGNOSTICS = 20
+
+
+@dataclass(frozen=True)
+class AnalysisCoverage:
+    """Safe, non-secret repository coverage summary distinguishing failure categories."""
+
+    python_files_scanned: int = 0
+    python_parse_errors: int = 0
+    python_parse_error_files: tuple[tuple[str, int | None, str], ...] = ()
+    js_ts_files_scanned: int = 0
+    mcp_config_parse_errors: int = 0
+    mcp_config_error_files: tuple[str, ...] = ()
+    scanner_errors: int = 0
+    scanner_error_reasons: dict[str, int] = field(default_factory=dict)
+    scanner_error_files: tuple[tuple[str, str], ...] = ()
+    excluded_files_count: int = 0
+    excluded_file_reasons: dict[str, int] = field(default_factory=dict)
+    unsupported_files_count: int = 0
+    unsupported_code_languages: tuple[str, ...] = ()
+    ignored_directories_count: int = 0
+    usage_analysis_failed: bool = False
 
 
 def _extract_usage_summary(match: TechnologyMatch) -> tuple[EvidenceItem | None, dict[str, Any] | None]:
@@ -285,33 +309,266 @@ def _build_dependency_usage_findings(
     return findings
 
 
+def _resolve_effective_coverage(
+    report: IntelligenceReport,
+    usage_report: DependencyUsageReport | None,
+    coverage: AnalysisCoverage | None,
+) -> AnalysisCoverage:
+    """Derive coverage from explicit input or fall back safely to report metadata."""
+    if coverage is not None:
+        return coverage
+
+    py_error_files: list[tuple[str, int | None, str]] = []
+    py_parse_errors = 0
+    if usage_report is not None:
+        py_parse_errors = max(py_parse_errors, usage_report.files_failed)
+        for uw in usage_report.warnings:
+            if uw.code in {"syntax_error", "invalid_source"} and len(py_error_files) < _MAX_COVERAGE_DIAGNOSTICS:
+                py_error_files.append((uw.file_path, normalize_line_number(uw.line_number), uw.code))
+
+    mcp_config_errors = 0
+    for match in [*report.llms, *report.agents]:
+        for ev in match.evidence:
+            raw_py = ev.details.get("python_parse_errors")
+            if _is_real_int(raw_py):
+                assert raw_py is not None
+                py_parse_errors = max(py_parse_errors, raw_py)
+            else:
+                raw_src = ev.details.get("source_parse_errors")
+                if _is_real_int(raw_src) and ev.details.get("framework") != "mcp":
+                    assert raw_src is not None
+                    py_parse_errors = max(py_parse_errors, raw_src)
+            raw_cfg = ev.details.get("config_parse_errors")
+            if _is_real_int(raw_cfg):
+                assert raw_cfg is not None
+                mcp_config_errors = max(mcp_config_errors, raw_cfg)
+
+    return AnalysisCoverage(
+        python_parse_errors=py_parse_errors,
+        python_parse_error_files=tuple(py_error_files),
+        mcp_config_parse_errors=mcp_config_errors,
+    )
+
+
+def _coverage_metadata(cov: AnalysisCoverage) -> dict[str, Any]:
+    return {
+        "python_files_scanned": cov.python_files_scanned,
+        "python_parse_errors": cov.python_parse_errors,
+        "python_parse_error_files": [
+            {"file_path": fp, "line_number": ln, "code": code}
+            for fp, ln, code in cov.python_parse_error_files[:_MAX_COVERAGE_DIAGNOSTICS]
+        ],
+        "js_ts_files_scanned": cov.js_ts_files_scanned,
+        "mcp_config_parse_errors": cov.mcp_config_parse_errors,
+        "mcp_config_error_files": list(cov.mcp_config_error_files[:_MAX_COVERAGE_DIAGNOSTICS]),
+        "scanner_errors": cov.scanner_errors,
+        "scanner_error_reasons": dict(sorted(cov.scanner_error_reasons.items())),
+        "excluded_files_count": cov.excluded_files_count,
+        "excluded_file_reasons": dict(sorted(cov.excluded_file_reasons.items())),
+        "unsupported_files_count": cov.unsupported_files_count,
+        "unsupported_code_languages": list(cov.unsupported_code_languages),
+        "ignored_directories_count": cov.ignored_directories_count,
+        "usage_analysis_failed": cov.usage_analysis_failed,
+        "runtime_verified": False,
+    }
+
+
+def _coverage_diagnostic_evidence(cov: AnalysisCoverage) -> list[EvidenceItem]:
+    items: list[EvidenceItem] = []
+    for fp, ln, code in cov.python_parse_error_files[:_MAX_COVERAGE_DIAGNOSTICS]:
+        line_no = normalize_line_number(ln)
+        msg = (
+            "Unable to parse Python AST due to syntax error."
+            if code == "syntax_error"
+            else "Unable to parse Python source input."
+        )
+        items.append(
+            EvidenceItem(
+                source=format_evidence_source(fp, line_no),
+                file_path=fp,
+                line_start=line_no,
+                line_end=line_no,
+                snippet=None,
+                status=EvidenceStatus.UNKNOWN,
+                confidence=1.0,
+                collector="analysis_coverage",
+                details={"error_category": "python_parse_error", "code": code, "message": msg},
+            )
+        )
+    for fp in cov.mcp_config_error_files[:_MAX_COVERAGE_DIAGNOSTICS]:
+        if len(items) >= _MAX_COVERAGE_DIAGNOSTICS:
+            break
+        items.append(
+            EvidenceItem(
+                source=fp,
+                file_path=fp,
+                snippet=None,
+                status=EvidenceStatus.UNKNOWN,
+                confidence=1.0,
+                collector="analysis_coverage",
+                details={
+                    "error_category": "mcp_config_parse_error",
+                    "code": "mcp_config_error",
+                    "message": "Unable to parse MCP configuration file.",
+                },
+            )
+        )
+    for fp, reason in cov.scanner_error_files[:_MAX_COVERAGE_DIAGNOSTICS]:
+        if len(items) >= _MAX_COVERAGE_DIAGNOSTICS:
+            break
+        items.append(
+            EvidenceItem(
+                source=fp,
+                file_path=fp,
+                snippet=None,
+                status=EvidenceStatus.UNKNOWN,
+                confidence=1.0,
+                collector="analysis_coverage",
+                details={
+                    "error_category": "scanner_error",
+                    "code": reason,
+                    "message": "File could not be read or resolved during repository scanning.",
+                },
+            )
+        )
+    if not items:
+        items.append(
+            EvidenceItem(
+                source="analysis_coverage",
+                snippet=None,
+                status=EvidenceStatus.UNKNOWN,
+                confidence=0.0,
+                collector="analysis_coverage",
+                details=_coverage_metadata(cov),
+            )
+        )
+    return items
+
+
+def _incomplete_reason_clause(
+    cov: AnalysisCoverage,
+    *,
+    include_mcp_config: bool,
+) -> list[str]:
+    reasons: list[str] = []
+    if cov.python_parse_errors > 0:
+        reasons.append(f"{cov.python_parse_errors} Python file(s) failed AST parsing")
+    if include_mcp_config and cov.mcp_config_parse_errors > 0:
+        reasons.append(
+            f"{cov.mcp_config_parse_errors} MCP configuration file(s) could not be parsed"
+        )
+    if cov.scanner_errors > 0:
+        reasons.append(f"{cov.scanner_errors} file/directory error(s) occurred during scanning")
+    if cov.usage_analysis_failed:
+        reasons.append("dependency usage analysis encountered an internal failure")
+    if cov.unsupported_code_languages:
+        langs = ", ".join(cov.unsupported_code_languages)
+        reasons.append(f"source code includes unsupported language(s) for static discovery: {langs}")
+    return reasons
+
+
 def build_intelligence_findings(
     report: IntelligenceReport,
     *,
     usage_report: DependencyUsageReport | None = None,
+    coverage: AnalysisCoverage | None = None,
 ) -> list[Finding]:
-    """Emit transparent summary findings noting confirmed components and absence of unverified ones."""
+    """Emit transparent summary findings honoring incomplete static-analysis coverage."""
+    cov = _resolve_effective_coverage(report, usage_report, coverage)
+    cov_meta = _coverage_metadata(cov)
     findings: list[Finding] = []
+
+    llm_reasons = _incomplete_reason_clause(cov, include_mcp_config=False)
+    agent_reasons = _incomplete_reason_clause(cov, include_mcp_config=True)
+    has_hard_incomplete = (
+        cov.python_parse_errors > 0
+        or cov.mcp_config_parse_errors > 0
+        or cov.scanner_errors > 0
+        or cov.usage_analysis_failed
+    )
+
     if not report.llms:
-        findings.append(
-            Finding(
-                id=f"{report.project_id}:intel:no_llm",
-                title="No LLM integration detected",
-                description="Static inspection found neither active LLM API invocations nor LLM SDK dependencies.",
-                category="intelligence_discovery",
-                severity=SeverityLevel.INFO,
-                evidence_status=EvidenceStatus.NOT_DETECTED,
+        if llm_reasons:
+            findings.append(
+                Finding(
+                    id=f"{report.project_id}:intel:no_llm",
+                    title="LLM integration status unknown (incomplete analysis)",
+                    description=(
+                        "Static inspection could not confirm absence of LLM integrations because: "
+                        + "; ".join(llm_reasons)
+                        + ". Runtime execution is not verified."
+                    ),
+                    category="intelligence_discovery",
+                    severity=SeverityLevel.INFO,
+                    evidence_status=EvidenceStatus.UNKNOWN,
+                    evidence=_coverage_diagnostic_evidence(cov),
+                    metadata=cov_meta,
+                )
             )
-        )
+        else:
+            findings.append(
+                Finding(
+                    id=f"{report.project_id}:intel:no_llm",
+                    title="No LLM integration detected",
+                    description="Static inspection found neither active LLM API invocations nor LLM SDK dependencies.",
+                    category="intelligence_discovery",
+                    severity=SeverityLevel.INFO,
+                    evidence_status=EvidenceStatus.NOT_DETECTED,
+                    metadata=cov_meta,
+                )
+            )
+
     if not report.agents:
+        if agent_reasons:
+            findings.append(
+                Finding(
+                    id=f"{report.project_id}:intel:no_agent",
+                    title="AI agent / MCP integration status unknown (incomplete analysis)",
+                    description=(
+                        "Static inspection could not confirm absence of AI agent or MCP integrations because: "
+                        + "; ".join(agent_reasons)
+                        + ". Runtime execution is not verified."
+                    ),
+                    category="intelligence_discovery",
+                    severity=SeverityLevel.INFO,
+                    evidence_status=EvidenceStatus.UNKNOWN,
+                    evidence=_coverage_diagnostic_evidence(cov),
+                    metadata=cov_meta,
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    id=f"{report.project_id}:intel:no_agent",
+                    title="No AI agent orchestration detected",
+                    description=(
+                        "No LangGraph, LangChain, CrewAI, AutoGen, MCP, or CodeLens BaseAgent "
+                        "orchestration constructs were found."
+                    ),
+                    category="intelligence_discovery",
+                    severity=SeverityLevel.INFO,
+                    evidence_status=EvidenceStatus.NOT_DETECTED,
+                    metadata=cov_meta,
+                )
+            )
+
+    if has_hard_incomplete and (report.llms or report.agents):
+        # Preserve confirmed/configuration matches while surfacing incomplete source coverage.
+        cov_reasons = _incomplete_reason_clause(cov, include_mcp_config=True)
         findings.append(
             Finding(
-                id=f"{report.project_id}:intel:no_agent",
-                title="No AI agent orchestration detected",
-                description="No LangGraph/LangChain/CrewAI/BaseAgent orchestration constructs were found.",
-                category="intelligence_discovery",
+                id=f"{report.project_id}:intel:analysis_coverage",
+                title="Incomplete static analysis coverage",
+                description=(
+                    "Existing detections are preserved, but static coverage was incomplete: "
+                    + "; ".join(cov_reasons)
+                    + ". Runtime execution is not verified."
+                ),
+                category="analysis_coverage",
                 severity=SeverityLevel.INFO,
-                evidence_status=EvidenceStatus.NOT_DETECTED,
+                evidence_status=EvidenceStatus.UNKNOWN,
+                evidence=_coverage_diagnostic_evidence(cov),
+                metadata=cov_meta,
             )
         )
 

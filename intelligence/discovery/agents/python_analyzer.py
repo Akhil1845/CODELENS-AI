@@ -1,9 +1,12 @@
-"""Single-pass Python AST analyzer for Phase B2.1 AI agent discovery.
+"""Single-pass Python AST analyzer for Phase B AI agent & MCP discovery.
 
 Covers:
     - LangGraph (``langgraph.graph``, ``langgraph.prebuilt``,
       ``langgraph.checkpoint.*``, ``langgraph.types``)
     - LangChain AgentExecutor (``langchain.agents`` and submodules)
+    - CrewAI (``crewai.*``)
+    - AutoGen (``autogen_agentchat.*``, ``autogen_core.*``, ``autogen_ext.*``, legacy ``autogen``)
+    - Model Context Protocol (``mcp.*``, standalone ``fastmcp.*``)
     - CodeLens BaseAgent Specialist (``shared.contracts.agent_interface.BaseAgent``)
 
 Never executes uploaded repository code or dynamically imports scanned modules.
@@ -15,6 +18,35 @@ import ast
 from dataclasses import dataclass, field
 from typing import Any
 
+from intelligence.discovery.agents.crewai_autogen import (
+    MAX_TRACKED_CREW_BASES,
+    MAX_TRACKED_SUBCLASSES,
+    MAX_TRACKED_TYPES,
+    AutoGenData,
+    CrewAIData,
+    CrewBaseRecord,
+    api_generation_for_internal,
+    classify_module_attr_call,
+    classify_symbol_call,
+    match_crewai_autogen_import,
+    public_framework_id,
+    record_crewai_autogen_call,
+    record_tracked_method_call,
+    resolve_autogen_base_class,
+    resolve_crewai_process_attr,
+    resolve_decorator_binding,
+)
+from intelligence.discovery.agents.mcp_python import (
+    classify_mcp_module_attr_call,
+    classify_mcp_symbol_call,
+    match_mcp_python_import,
+    record_mcp_python_call,
+    record_mcp_server_decorator,
+    record_mcp_tracked_method_call,
+    resolve_mcp_decorator_target,
+    sdk_variant_for_internal,
+)
+from intelligence.discovery.agents.mcp_types import MCPData
 from intelligence.discovery.agents.scope import (
     LexicalScope,
     ModuleBinding,
@@ -114,6 +146,9 @@ class FrameworkAccumulator:
     state_schemas: list[dict[str, Any]] = field(default_factory=list)
     langchain_calls: list[dict[str, Any]] = field(default_factory=list)
     base_agent_subclasses: list[dict[str, Any]] = field(default_factory=list)
+    crewai: CrewAIData = field(default_factory=CrewAIData)
+    autogen: AutoGenData = field(default_factory=AutoGenData)
+    mcp: MCPData = field(default_factory=MCPData)
     dynamic_constructs_count: int = 0
     ambiguous_constructs_count: int = 0
     seen_ev_keys: set[tuple[str | None, int | None, str]] = field(default_factory=set)
@@ -292,6 +327,7 @@ class _PythonAgentAnalyzer:
         self.docstring_node_ids = docstring_node_ids
         self.scope_stack = ScopeStack()
         self.graphs_by_id: dict[str, GraphRecord] = {}
+        self._crew_base_stack: list[CrewBaseRecord | None] = []
         self._graph_seq = 0
 
     def _line_text(self, line_no: int | None) -> str | None:
@@ -343,23 +379,29 @@ class _PythonAgentAnalyzer:
         line_no: int | None,
         mod_name: str,
         sym: str | None = None,
+        *,
+        confidence: float = 0.8,
+        evidence_kind: str = "import",
+        extra_details: dict[str, Any] | None = None,
     ) -> None:
         details: dict[str, Any] = {
             "framework": fw,
             "detection_method": "python_ast_import",
-            "evidence_kind": "import",
+            "evidence_kind": evidence_kind,
             "imported_module": mod_name,
         }
         if sym is not None:
             details["imported_symbol"] = sym
+        if extra_details:
+            details.update(extra_details)
         self.accumulators[fw].add_import(
             make_line_evidence(
                 self.file,
                 line_number=line_no,
-                snippet=self._line_text(line_no),
+                snippet=None if fw in {"crewai", "autogen", "mcp"} else self._line_text(line_no),
                 collector="agent_detector",
                 status=EvidenceStatus.INFERRED,
-                confidence=0.8,
+                confidence=confidence,
                 details=details,
             )
         )
@@ -380,6 +422,55 @@ class _PythonAgentAnalyzer:
                 continue
             fw = _match_import_module(mod_name, None)
             if fw is None:
+                ext_match = match_crewai_autogen_import(mod_name, None)
+                if ext_match is not None:
+                    cur.module_aliases[bound] = ModuleBinding(
+                        framework=ext_match.internal_fw, module=mod_name
+                    )
+                    cur.schema_defs[bound] = None
+                    if bound in self.scope_stack.lookup_symbol_aliases():
+                        cur.symbol_aliases[bound] = None
+                    if ext_match.emit_evidence:
+                        pub_fw = public_framework_id(ext_match.internal_fw)
+                        if pub_fw is not None:
+                            gen = api_generation_for_internal(ext_match.internal_fw)
+                            extra: dict[str, Any] | None = (
+                                {"api_generation": gen} if gen else None
+                            )
+                            if gen:
+                                self.accumulators[pub_fw].autogen.api_generations.add(gen)
+                            if ext_match.evidence_kind == "ext_import":
+                                self.accumulators[pub_fw].autogen.ext_imports.append(mod_name)
+                            self._record_import_evidence(
+                                pub_fw,
+                                line_no,
+                                mod_name,
+                                confidence=ext_match.confidence,
+                                evidence_kind=ext_match.evidence_kind,
+                                extra_details=extra,
+                            )
+                    continue
+                mcp_match = match_mcp_python_import(mod_name, None)
+                if mcp_match is not None:
+                    cur.module_aliases[bound] = ModuleBinding(
+                        framework=mcp_match.internal_fw, module=mod_name
+                    )
+                    cur.schema_defs[bound] = None
+                    if bound in self.scope_stack.lookup_symbol_aliases():
+                        cur.symbol_aliases[bound] = None
+                    mcp_acc = self.accumulators["mcp"]
+                    mcp_acc.mcp.add_sdk_variant(mcp_match.sdk_variant)
+                    mcp_acc.mcp.detection_methods.add("python_ast")
+                    mcp_acc.mcp.add_source_file(self.file.relative_path)
+                    self._record_import_evidence(
+                        "mcp",
+                        line_no,
+                        mod_name,
+                        confidence=mcp_match.confidence,
+                        evidence_kind=mcp_match.evidence_kind,
+                        extra_details={"sdk_variant": mcp_match.sdk_variant},
+                    )
+                    continue
                 if bound in self.scope_stack.lookup_module_aliases():
                     cur.module_aliases[bound] = None
                 if bound in self.scope_stack.lookup_symbol_aliases():
@@ -402,6 +493,42 @@ class _PythonAgentAnalyzer:
                 fw = _match_import_module(mod_name, None)
                 if fw is not None:
                     self._record_import_evidence(fw, line_no, mod_name, "*")
+                else:
+                    ext_star = match_crewai_autogen_import(mod_name, None)
+                    if ext_star is not None and ext_star.emit_evidence:
+                        pub_fw = public_framework_id(ext_star.internal_fw)
+                        if pub_fw is not None:
+                            gen = api_generation_for_internal(ext_star.internal_fw)
+                            extra = {"api_generation": gen} if gen else None
+                            if gen:
+                                self.accumulators[pub_fw].autogen.api_generations.add(gen)
+                            if ext_star.evidence_kind == "ext_import":
+                                self.accumulators[pub_fw].autogen.ext_imports.append(mod_name)
+                            self._record_import_evidence(
+                                pub_fw,
+                                line_no,
+                                mod_name,
+                                "*",
+                                confidence=ext_star.confidence,
+                                evidence_kind=ext_star.evidence_kind,
+                                extra_details=extra,
+                            )
+                    else:
+                        mcp_star = match_mcp_python_import(mod_name, None)
+                        if mcp_star is not None:
+                            mcp_acc = self.accumulators["mcp"]
+                            mcp_acc.mcp.add_sdk_variant(mcp_star.sdk_variant)
+                            mcp_acc.mcp.detection_methods.add("python_ast")
+                            mcp_acc.mcp.add_source_file(self.file.relative_path)
+                            self._record_import_evidence(
+                                "mcp",
+                                line_no,
+                                mod_name,
+                                "*",
+                                confidence=mcp_star.confidence,
+                                evidence_kind=mcp_star.evidence_kind,
+                                extra_details={"sdk_variant": mcp_star.sdk_variant},
+                            )
                 continue
 
             bound = alias_node.asname if alias_node.asname else sym
@@ -440,6 +567,72 @@ class _PythonAgentAnalyzer:
 
             fw = _match_import_module(mod_name, sym)
             if fw is None:
+                ext_sym = match_crewai_autogen_import(mod_name, sym)
+                if ext_sym is not None:
+                    cur.schema_defs[bound] = None
+                    if ext_sym.is_submodule:
+                        cur.module_aliases[bound] = ModuleBinding(
+                            framework=ext_sym.internal_fw, module=full_target
+                        )
+                        if bound in self.scope_stack.lookup_symbol_aliases():
+                            cur.symbol_aliases[bound] = None
+                    else:
+                        cur.symbol_aliases[bound] = SymbolBinding(
+                            framework=ext_sym.internal_fw, symbol=sym, module=mod_name
+                        )
+                        if bound in self.scope_stack.lookup_module_aliases():
+                            cur.module_aliases[bound] = None
+                    if ext_sym.emit_evidence:
+                        pub_fw = public_framework_id(ext_sym.internal_fw)
+                        if pub_fw is not None:
+                            gen = api_generation_for_internal(ext_sym.internal_fw)
+                            extra = {"api_generation": gen} if gen else None
+                            if gen:
+                                self.accumulators[pub_fw].autogen.api_generations.add(gen)
+                            if ext_sym.evidence_kind == "ext_import":
+                                self.accumulators[pub_fw].autogen.ext_imports.append(mod_name)
+                            self._record_import_evidence(
+                                pub_fw,
+                                line_no,
+                                full_target if ext_sym.is_submodule else mod_name,
+                                None if ext_sym.is_submodule else sym,
+                                confidence=ext_sym.confidence,
+                                evidence_kind=ext_sym.evidence_kind,
+                                extra_details=extra,
+                            )
+                    continue
+                mcp_sym = match_mcp_python_import(mod_name, sym)
+                if mcp_sym is not None:
+                    cur.schema_defs[bound] = None
+                    if mcp_sym.is_submodule:
+                        cur.module_aliases[bound] = ModuleBinding(
+                            framework=mcp_sym.internal_fw, module=full_target
+                        )
+                        if bound in self.scope_stack.lookup_symbol_aliases():
+                            cur.symbol_aliases[bound] = None
+                    else:
+                        cur.symbol_aliases[bound] = SymbolBinding(
+                            framework=mcp_sym.internal_fw, symbol=sym, module=mod_name
+                        )
+                        if bound in self.scope_stack.lookup_module_aliases():
+                            cur.module_aliases[bound] = None
+                    mcp_acc = self.accumulators["mcp"]
+                    mcp_acc.mcp.add_sdk_variant(mcp_sym.sdk_variant)
+                    mcp_acc.mcp.detection_methods.add("python_ast")
+                    mcp_acc.mcp.add_source_file(self.file.relative_path)
+                    self._record_import_evidence(
+                        "mcp",
+                        line_no,
+                        full_target if mcp_sym.is_submodule else mod_name,
+                        None if mcp_sym.is_submodule else sym,
+                        confidence=mcp_sym.confidence,
+                        evidence_kind=mcp_sym.evidence_kind,
+                        extra_details={
+                            "sdk_variant": mcp_sym.sdk_variant
+                            or sdk_variant_for_internal(mcp_sym.internal_fw)
+                        },
+                    )
+                    continue
                 if bound in self.scope_stack.lookup_symbol_aliases():
                     cur.symbol_aliases[bound] = None
                 if bound in self.scope_stack.lookup_module_aliases():
@@ -544,14 +737,22 @@ class _PythonAgentAnalyzer:
 
     def _resolve_call_classification(
         self, callee: str
-    ) -> tuple[str, str, str] | None:
-        """Resolve direct/module/classmethod call to ``(framework, kind, symbol)``."""
+    ) -> tuple[str, str, str, str] | None:
+        """Resolve direct/module/classmethod call to ``(public_fw, internal_fw, kind, symbol)``."""
         sym_aliases = self.scope_stack.lookup_symbol_aliases()
         if callee in sym_aliases:
             b = sym_aliases[callee]
             kind = _classify_symbol(b)
             if kind is not None:
-                return b.framework, kind, b.symbol
+                return b.framework, b.framework, kind, b.symbol
+            ext_kind = classify_symbol_call(b)
+            if ext_kind is not None:
+                pub_fw, call_kind, sym = ext_kind
+                return pub_fw, b.framework, call_kind, sym
+            mcp_kind = classify_mcp_symbol_call(b)
+            if mcp_kind is not None:
+                pub_fw, call_kind, sym = mcp_kind
+                return pub_fw, b.framework, call_kind, sym
 
         if "." in callee:
             head, tail = callee.split(".", 1)
@@ -562,13 +763,13 @@ class _PythonAgentAnalyzer:
                     and _is_checkpointer_symbol(b.symbol)
                     and tail == "from_conn_string"
                 ):
-                    return "langgraph", "checkpointer_init", b.symbol
+                    return "langgraph", "langgraph", "checkpointer_init", b.symbol
                 if (
                     b.framework == "langchain"
                     and b.symbol == "AgentExecutor"
                     and tail == "from_agent_and_tools"
                 ):
-                    return "langchain", "langchain_executor_init", "AgentExecutor"
+                    return "langchain", "langchain", "langchain_executor_init", "AgentExecutor"
 
         mod_aliases = self.scope_stack.lookup_module_aliases()
         for alias in sorted(mod_aliases, key=len, reverse=True):
@@ -578,7 +779,13 @@ class _PythonAgentAnalyzer:
                 classified = _classify_module_attr(mb, rest)
                 if classified is not None:
                     kind, sym = classified
-                    return mb.framework, kind, sym
+                    return mb.framework, mb.framework, kind, sym
+                ext_classified = classify_module_attr_call(mb, rest)
+                if ext_classified is not None:
+                    return ext_classified
+                mcp_classified = classify_mcp_module_attr_call(mb, rest)
+                if mcp_classified is not None:
+                    return mcp_classified
         return None
 
     def _record_graph_op_evidence(
@@ -809,8 +1016,10 @@ class _PythonAgentAnalyzer:
         if callee is not None:
             classified = self._resolve_call_classification(callee)
             if classified is not None:
-                fw, kind, sym = classified
-                return self._record_classified_call(fw, kind, sym, callee, call, line_no)
+                pub_fw, internal_fw, kind, sym = classified
+                return self._record_classified_call(
+                    pub_fw, internal_fw, kind, sym, callee, call, line_no, kw_bindings
+                )
 
         # 2. Method call on a tracked variable, self.<attr>, or chained call.
         if isinstance(call.func, ast.Attribute):
@@ -863,6 +1072,32 @@ class _PythonAgentAnalyzer:
                         ),
                         "executor_call",
                     )
+                else:
+                    target_fw = public_framework_id(receiver_binding.framework)
+                    if target_fw is not None:
+                        target_acc = self.accumulators[target_fw]
+                        record_tracked_method_call(
+                            file=self.file,
+                            line_no=line_no,
+                            binding=receiver_binding,
+                            method=call.func.attr,
+                            callee=callee or call.func.attr,
+                            add_active=target_acc.add_active,
+                            crewai=target_acc.crewai,
+                            autogen=target_acc.autogen,
+                        )
+                    else:
+                        mcp_acc = self.accumulators["mcp"]
+                        record_mcp_tracked_method_call(
+                            file=self.file,
+                            line_no=line_no,
+                            binding=receiver_binding,
+                            method=call.func.attr,
+                            callee=callee or call.func.attr,
+                            call=call,
+                            add_active=mcp_acc.add_active,
+                            mcp=mcp_acc.mcp,
+                        )
         else:
             self._eval_expr(call.func)
         return None
@@ -870,13 +1105,46 @@ class _PythonAgentAnalyzer:
     def _record_classified_call(
         self,
         fw: str,
+        internal_fw: str,
         kind: str,
         sym: str,
         callee: str,
         call: ast.Call,
         line_no: int | None,
+        kw_bindings: dict[str, VarBinding | None],
     ) -> VarBinding | None:
         acc = self.accumulators[fw]
+        if fw in {"crewai", "autogen"}:
+            return record_crewai_autogen_call(
+                file=self.file,
+                line_no=line_no,
+                public_fw=fw,
+                internal_fw=internal_fw,
+                kind=kind,
+                sym=sym,
+                callee=callee,
+                call=call,
+                add_active=acc.add_active,
+                crewai=acc.crewai,
+                autogen=acc.autogen,
+                var_bindings=self.scope_stack.lookup_var_bindings(),
+                kw_bindings=kw_bindings,
+                dynamic_inc=lambda: setattr(
+                    acc, "dynamic_constructs_count", acc.dynamic_constructs_count + 1
+                ),
+            )
+        if fw == "mcp":
+            return record_mcp_python_call(
+                file=self.file,
+                line_no=line_no,
+                internal_fw=internal_fw,
+                kind=kind,
+                sym=sym,
+                callee=callee,
+                call=call,
+                add_active=acc.add_active,
+                mcp=acc.mcp,
+            )
         if kind == "graph_init":
             state_schema: str | None = None
             if call.args:
@@ -1045,9 +1313,60 @@ class _PythonAgentAnalyzer:
     def _eval_expr(self, node: ast.AST) -> VarBinding | None:
         if isinstance(node, ast.Call):
             return self._visit_call(node)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.BitOr, ast.BitAnd)):
+            left_b = self._eval_expr(node.left)
+            right_b = self._eval_expr(node.right)
+            if (
+                left_b is not None
+                and right_b is not None
+                and left_b.kind == "autogen_termination"
+                and right_b.kind == "autogen_termination"
+                and left_b.framework == right_b.framework
+            ):
+                left_syms = left_b.symbols or ((left_b.symbol,) if left_b.symbol else ())
+                right_syms = right_b.symbols or ((right_b.symbol,) if right_b.symbol else ())
+                full_combined = tuple(sorted(set(left_syms) | set(right_syms)))
+                if len(full_combined) > MAX_TRACKED_TYPES:
+                    self.accumulators["autogen"].autogen.types_truncated = True
+                combined = full_combined[:MAX_TRACKED_TYPES]
+                if combined:
+                    return VarBinding(
+                        framework=left_b.framework,
+                        kind="autogen_termination",
+                        symbol=combined[0] if len(combined) == 1 else None,
+                        symbols=combined,
+                    )
+            return None
         if isinstance(node, (ast.Name, ast.Attribute)):
             name = dotted_name(node)
             if name is not None:
+                proc_val = resolve_crewai_process_attr(
+                    name,
+                    self.scope_stack.lookup_symbol_aliases(),
+                    self.scope_stack.lookup_module_aliases(),
+                )
+                if proc_val is not None:
+                    crew_acc = self.accumulators["crewai"]
+                    crew_acc.crewai.process_types.add(proc_val)
+                    line_no = normalize_line_number(getattr(node, "lineno", None))
+                    crew_acc.add_active(
+                        make_line_evidence(
+                            self.file,
+                            line_number=line_no,
+                            snippet=None,
+                            collector="agent_detector",
+                            status=EvidenceStatus.SOURCE_CONFIRMED,
+                            confidence=0.92,
+                            details={
+                                "framework": "crewai",
+                                "detection_method": "python_ast_attr",
+                                "evidence_kind": "crewai_process",
+                                "process_type": proc_val,
+                            },
+                        ),
+                        f"crewai_process:{proc_val}",
+                    )
+                    return VarBinding(framework="crewai", kind="crewai_process", symbol=proc_val)
                 return self.scope_stack.lookup_var_bindings().get(name)
             return None
         if isinstance(node, ast.Constant) and id(node) in self.docstring_node_ids:
@@ -1071,11 +1390,15 @@ class _PythonAgentAnalyzer:
         is_typed_dict = False
         is_base_model = False
         is_codelens_base_agent = False
+        autogen_bases: list[tuple[str, str]] = []
 
         for base in stmt.bases:
             base_name = dotted_name(base)
             if not base_name:
                 continue
+            ag_base = resolve_autogen_base_class(base_name, sym_aliases, mod_aliases)
+            if ag_base is not None:
+                autogen_bases.append(ag_base)
             if base_name in sym_aliases:
                 sb = sym_aliases[base_name]
                 if sb.framework == _SCHEMA_TYPING_FW and sb.symbol == "TypedDict":
@@ -1096,6 +1419,49 @@ class _PythonAgentAnalyzer:
                         elif mb.framework == "codelens_base_agent" and rest == "BaseAgent":
                             is_codelens_base_agent = True
                         break
+
+        for ag_internal_fw, ag_base_sym in autogen_bases:
+            ag_acc = self.accumulators["autogen"]
+            ag_gen = api_generation_for_internal(ag_internal_fw)
+            if ag_gen:
+                ag_acc.autogen.api_generations.add(ag_gen)
+            ag_acc.autogen.subclass_count += 1
+            if ag_base_sym not in ag_acc.autogen.agent_types:
+                if len(ag_acc.autogen.agent_types) < 20:
+                    ag_acc.autogen.agent_types.add(ag_base_sym)
+                else:
+                    ag_acc.autogen.types_truncated = True
+            if len(ag_acc.autogen.subclasses) < MAX_TRACKED_SUBCLASSES:
+                ag_acc.autogen.subclasses.append(
+                    {
+                        "class_name": stmt.name,
+                        "base_symbol": ag_base_sym,
+                        "api_generation": ag_gen,
+                        "file_path": self.file.relative_path,
+                        "line_start": line_no,
+                    }
+                )
+            else:
+                ag_acc.autogen.subclasses_truncated = True
+            ag_acc.add_active(
+                make_line_evidence(
+                    self.file,
+                    line_number=line_no,
+                    snippet=None,
+                    collector="agent_detector",
+                    status=EvidenceStatus.SOURCE_CONFIRMED,
+                    confidence=0.97,
+                    details={
+                        "framework": "autogen",
+                        "api_generation": ag_gen,
+                        "detection_method": "python_ast_subclass",
+                        "evidence_kind": "autogen_subclass",
+                        "class_name": stmt.name,
+                        "base_symbol": ag_base_sym,
+                    },
+                ),
+                f"autogen_subclass:{stmt.name}:{ag_base_sym}",
+            )
 
         if is_codelens_base_agent:
             acc = self.accumulators["codelens_base_agent"]
@@ -1151,6 +1517,129 @@ class _PythonAgentAnalyzer:
             return True
         return False
 
+    def _visit_decorators(
+        self,
+        decorators: list[ast.expr],
+        *,
+        target_name: str,
+        target_is_class: bool,
+    ) -> CrewBaseRecord | None:
+        sym_aliases = self.scope_stack.lookup_symbol_aliases()
+        mod_aliases = self.scope_stack.lookup_module_aliases()
+        created_crew_base: CrewBaseRecord | None = None
+        for dec in decorators:
+            resolved = resolve_decorator_binding(dec, sym_aliases, mod_aliases)
+            if resolved is not None:
+                pub_fw, internal_fw, sym = resolved
+                line_no = normalize_line_number(getattr(dec, "lineno", None))
+                acc = self.accumulators[pub_fw]
+                if pub_fw == "crewai":
+                    if sym == "CrewBase" and target_is_class:
+                        acc.crewai.crew_base_count += 1
+                        rec = CrewBaseRecord(
+                            class_name=target_name,
+                            file_path=self.file.relative_path,
+                            line_start=line_no,
+                        )
+                        if len(acc.crewai.crew_bases) < MAX_TRACKED_CREW_BASES:
+                            acc.crewai.crew_bases.append(rec)
+                        else:
+                            acc.crewai.crew_bases_truncated = True
+                        created_crew_base = rec
+                    elif sym in {"agent", "task", "crew", "llm", "tool"} and not target_is_class:
+                        attr_map = {
+                            "agent": ("decorated_agent_count", "decorated_agents"),
+                            "task": ("decorated_task_count", "decorated_tasks"),
+                            "crew": ("decorated_crew_count", "decorated_crews"),
+                            "llm": ("decorated_llm_count", "decorated_llms"),
+                            "tool": ("decorated_tool_count", "decorated_tools"),
+                        }
+                        cnt_attr, list_attr = attr_map[sym]
+                        setattr(acc.crewai, cnt_attr, getattr(acc.crewai, cnt_attr) + 1)
+                        active_cb = self._crew_base_stack[-1] if self._crew_base_stack else None
+                        if active_cb is not None:
+                            bucket: list[str] = getattr(active_cb, list_attr)
+                            if len(bucket) < 25:
+                                bucket.append(target_name)
+                            else:
+                                active_cb.decorated_truncated = True
+                    acc.add_active(
+                        make_line_evidence(
+                            self.file,
+                            line_number=line_no,
+                            snippet=None,
+                            collector="agent_detector",
+                            status=EvidenceStatus.SOURCE_CONFIRMED,
+                            confidence=0.96,
+                            details={
+                                "framework": "crewai",
+                                "detection_method": "python_ast_decorator",
+                                "evidence_kind": "crewai_decorator",
+                                "decorator": sym,
+                                "target_name": target_name,
+                            },
+                        ),
+                        f"crewai_decorator:{sym}:{target_name}",
+                    )
+                elif pub_fw == "autogen":
+                    gen = api_generation_for_internal(internal_fw)
+                    if gen:
+                        acc.autogen.api_generations.add(gen)
+                    acc.autogen.decorator_count += 1
+                    if len(acc.autogen.decorator_names) < 20:
+                        acc.autogen.decorator_names.add(sym)
+                    acc.add_active(
+                        make_line_evidence(
+                            self.file,
+                            line_number=line_no,
+                            snippet=None,
+                            collector="agent_detector",
+                            status=EvidenceStatus.SOURCE_CONFIRMED,
+                            confidence=0.96,
+                            details={
+                                "framework": "autogen",
+                                "api_generation": gen,
+                                "detection_method": "python_ast_decorator",
+                                "evidence_kind": "autogen_decorator",
+                                "decorator": sym,
+                                "target_name": target_name,
+                            },
+                        ),
+                        f"autogen_decorator:{sym}:{target_name}",
+                    )
+                if isinstance(dec, ast.Call):
+                    for arg in dec.args:
+                        self._eval_expr(arg)
+                    for kw in dec.keywords:
+                        self._eval_expr(kw.value)
+            else:
+                mcp_dec = (
+                    resolve_mcp_decorator_target(dec, self.scope_stack.lookup_var_bindings())
+                    if not target_is_class
+                    else None
+                )
+                if mcp_dec is not None:
+                    srv_binding, dec_attr = mcp_dec
+                    line_no = normalize_line_number(getattr(dec, "lineno", None))
+                    mcp_acc = self.accumulators["mcp"]
+                    record_mcp_server_decorator(
+                        file=self.file,
+                        line_no=line_no,
+                        binding=srv_binding,
+                        decorator_attr=dec_attr,
+                        target_name=target_name,
+                        add_active=mcp_acc.add_active,
+                        mcp=mcp_acc.mcp,
+                    )
+                    if isinstance(dec, ast.Call):
+                        for arg in dec.args:
+                            self._eval_expr(arg)
+                        for kw in dec.keywords:
+                            self._eval_expr(kw.value)
+                else:
+                    self._eval_expr(dec)
+        return created_crew_base
+
     def _visit_body(self, stmts: list[ast.stmt]) -> None:
         for stmt in stmts:
             self._visit_stmt(stmt)
@@ -1193,8 +1682,9 @@ class _PythonAgentAnalyzer:
                         self.scope_stack.invalidate_target(item.optional_vars)
             self._visit_body(stmt.body)
         elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for dec in stmt.decorator_list:
-                self._eval_expr(dec)
+            self._visit_decorators(
+                stmt.decorator_list, target_name=stmt.name, target_is_class=False
+            )
             for default in stmt.args.defaults:
                 self._eval_expr(default)
             for kw_default in stmt.args.kw_defaults:
@@ -1213,8 +1703,9 @@ class _PythonAgentAnalyzer:
             finally:
                 self.scope_stack.pop()
         elif isinstance(stmt, ast.ClassDef):
-            for dec in stmt.decorator_list:
-                self._eval_expr(dec)
+            crew_base_rec = self._visit_decorators(
+                stmt.decorator_list, target_name=stmt.name, target_is_class=True
+            )
             for base in stmt.bases:
                 self._eval_expr(base)
             for kw in stmt.keywords:
@@ -1223,9 +1714,12 @@ class _PythonAgentAnalyzer:
             if not is_schema:
                 self.scope_stack.shadow_name(stmt.name)
             self.scope_stack.push(LexicalScope(is_class=True))
+            # Always push (None for non-@CrewBase classes) so nested classes isolate decorators.
+            self._crew_base_stack.append(crew_base_rec)
             try:
                 self._visit_body(stmt.body)
             finally:
+                self._crew_base_stack.pop()
                 self.scope_stack.pop()
         elif isinstance(stmt, ast.If):
             self._eval_expr(stmt.test)

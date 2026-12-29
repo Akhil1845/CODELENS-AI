@@ -78,6 +78,11 @@ KNOWN_PACKAGE_TO_MODULES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "langchain-anthropic": ("langchain_anthropic",),
         "langchain-ollama": ("langchain_ollama",),
         "langchain-google-genai": ("langchain_google_genai",),
+        "crewai-tools": ("crewai_tools",),
+        "pyautogen": ("autogen",),
+        "autogen-agentchat": ("autogen_agentchat",),
+        "autogen-core": ("autogen_core",),
+        "autogen-ext": ("autogen_ext",),
         "charset-normalizer": ("charset_normalizer",),
         "sentry-sdk": ("sentry_sdk",),
         "prometheus-client": ("prometheus_client",),
@@ -97,10 +102,12 @@ KNOWN_PACKAGE_TO_MODULES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "chromadb": ("chromadb",),
         "click": ("click",),
         "colorama": ("colorama",),
+        "crewai": ("crewai",),
         "django": ("django",),
         "dramatiq": ("dramatiq",),
         "duckdb": ("duckdb",),
         "fastapi": ("fastapi",),
+        "fastmcp": ("fastmcp",),
         "flask": ("flask",),
         "httpx": ("httpx",),
         "idna": ("idna",),
@@ -112,6 +119,7 @@ KNOWN_PACKAGE_TO_MODULES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "markupsafe": ("markupsafe",),
         "marshmallow": ("marshmallow",),
         "matplotlib": ("matplotlib",),
+        "mcp": ("mcp",),
         "mypy": ("mypy",),
         "networkx": ("networkx",),
         "numpy": ("numpy",),
@@ -152,6 +160,18 @@ KNOWN_PACKAGE_TO_MODULES: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "urllib3": ("urllib3",),
         "uvicorn": ("uvicorn",),
         "wheel": ("wheel",),
+    }
+)
+
+# Verified npm MCP package -> import specifier prefix mapping.
+# Note: default analyze_dependency_usage() analyzes Python AST only, so npm
+# dependencies continue to report DECLARED until a full npm LanguageImportAnalyzer
+# is enabled.
+KNOWN_NPM_MCP_MODULES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "@modelcontextprotocol/sdk": ("@modelcontextprotocol/sdk",),
+        "@modelcontextprotocol/server": ("@modelcontextprotocol/server",),
+        "@modelcontextprotocol/client": ("@modelcontextprotocol/client",),
     }
 )
 
