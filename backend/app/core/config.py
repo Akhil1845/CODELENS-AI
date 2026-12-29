@@ -11,6 +11,8 @@ from typing import Any
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from backend.app.core.env_crypto import decrypt_env_value
+
 
 class Settings(BaseSettings):
     """Centralized settings read from environment variables and optional .env file."""
@@ -122,6 +124,23 @@ class Settings(BaseSettings):
                 self.secret_key = secrets.token_urlsafe(48)
             if not self.vault_master_key:
                 self.vault_master_key = secrets.token_urlsafe(48)
+
+        encrypted_fields = (
+            ("mail_password", "MAIL_PASSWORD"),
+            ("openai_api_key", "OPENAI_API_KEY"),
+            ("anthropic_api_key", "ANTHROPIC_API_KEY"),
+            ("gemini_api_key", "GEMINI_API_KEY"),
+            ("github_token", "GITHUB_TOKEN"),
+            ("database_url", "DATABASE_URL"),
+        )
+        for attr, env_name in encrypted_fields:
+            raw_val = getattr(self, attr)
+            if raw_val:
+                setattr(
+                    self,
+                    attr,
+                    decrypt_env_value(raw_val, master_key=self.vault_master_key, key_name=env_name),
+                )
         return self
 
     @field_validator("cors_origins", mode="before")
