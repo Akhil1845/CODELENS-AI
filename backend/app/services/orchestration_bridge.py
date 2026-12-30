@@ -22,7 +22,7 @@ from backend.app.models.entities import (
     Project,
 )
 from shared.enums import AgentStatus, EvidenceStatus
-from shared.exceptions import ResourceNotFoundError
+from shared.exceptions import ResourceNotFoundError, SecurityBoundaryError
 from shared.schemas import CodeAnalysisReport, IntelligenceReport, SecurityScanReport
 from shared.utilities import wrap_untrusted_content
 
@@ -33,10 +33,39 @@ class BackendModuleCoordinator:
     def persist_intelligence_report(
         self, db: Session, project: Project, report: IntelligenceReport
     ) -> AnalysisReport:
+        all_matches = [
+            *report.languages,
+            *report.frameworks,
+            *report.dependencies,
+            *report.databases,
+            *report.apis,
+            *report.llms,
+            *report.agents,
+            *report.rag_components,
+            *report.infrastructure,
+        ]
+        statuses = {m.status for m in all_matches}
+        if not all_matches and report.file_count == 0:
+            derived_status = EvidenceStatus.NOT_DETECTED.value
+        elif EvidenceStatus.RUNTIME_VERIFIED in statuses:
+            derived_status = EvidenceStatus.RUNTIME_VERIFIED.value
+        elif EvidenceStatus.SOURCE_CONFIRMED in statuses:
+            derived_status = EvidenceStatus.SOURCE_CONFIRMED.value
+        elif EvidenceStatus.CONFIGURATION_CONFIRMED in statuses:
+            derived_status = EvidenceStatus.CONFIGURATION_CONFIRMED.value
+        elif EvidenceStatus.INFERRED in statuses:
+            derived_status = EvidenceStatus.INFERRED.value
+        else:
+            derived_status = (
+                EvidenceStatus.SOURCE_CONFIRMED.value
+                if report.file_count > 0
+                else EvidenceStatus.NOT_DETECTED.value
+            )
+
         record = AnalysisReport(
             project_id=project.id,
             report_type="intelligence",
-            evidence_status=EvidenceStatus.SOURCE_CONFIRMED.value,
+            evidence_status=derived_status,
             summary=report.architecture_summary,
             payload=report.model_dump(mode="json"),
         )
@@ -450,6 +479,12 @@ class BackendModuleCoordinator:
 
 def resolve_project_workspace(project: Project) -> Path:
     """Resolve and validate that a project's workspace path exists on disk."""
-    if not project.workspace_path:
-        return Path(".")
-    return Path(project.workspace_path)
+    if not project.workspace_path or not str(project.workspace_path).strip():
+        raise ResourceNotFoundError("Project workspace path is not configured.")
+    raw = Path(project.workspace_path)
+    resolved = raw.resolve()
+    if len(resolved.parts) <= 1:
+        raise SecurityBoundaryError("Refusing filesystem root as project workspace.")
+    if not resolved.exists() or not resolved.is_dir():
+        raise ResourceNotFoundError(f"Project workspace directory not found: {project.workspace_path}")
+    return resolved

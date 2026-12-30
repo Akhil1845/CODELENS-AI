@@ -203,10 +203,11 @@ class IntelligenceService:
         project_path: Path | str,
         *,
         use_cache: bool | None = None,
+        max_file_bytes: int | None = None,
     ) -> IntelligenceReport:
         pid = validate_project_id(project_id)
         root = Path(project_path).resolve()
-        scan_result = scan_repository(root)
+        scan_result = scan_repository(root, max_bytes=max_file_bytes)
         cache_active = self._enable_cache if use_cache is None else use_cache
         store = (
             self._cache_store
@@ -400,6 +401,69 @@ class IntelligenceService:
             cache_stats=facts_bundle.stats,
         )
         return report
+
+    def build_architecture_diagrams(
+        self,
+        project_id: str,
+        project_path: Path | str,
+        *,
+        use_cache: bool | None = None,
+        max_file_bytes: int | None = None,
+    ) -> dict[str, str]:
+        """Build deterministic Phase E Mermaid architecture diagrams for a workspace."""
+        pid = validate_project_id(project_id)
+        root = Path(project_path).resolve()
+        scan_result = scan_repository(root, max_bytes=max_file_bytes)
+        cache_active = self._enable_cache if use_cache is None else use_cache
+        store = (
+            self._cache_store
+            if self._cache_store is not None
+            else (get_incremental_cache_store() if cache_active else None)
+        )
+        facts_bundle = collect_incremental_facts(
+            project_id=pid,
+            project_root=root,
+            files=scan_result.files,
+            skipped_files=scan_result.skipped_files,
+            store=store,
+            enable_cache=cache_active,
+            analyzer_versions=self._analyzer_versions,
+            context_key=self._context_key,
+            manifest_parser=parse_manifests,
+        )
+        files = facts_bundle.ordered_files
+        deps = facts_bundle.manifest_result.dependencies
+        usage_report = analyze_dependency_usage(files, deps)
+        db_result = analyze_databases_with_diagnostics(
+            files, deps, precomputed_schema=facts_bundle.schema_result
+        )
+        api_result = analyze_apis_with_diagnostics(
+            files, deps, precomputed_specs=facts_bundle.api_specs
+        )
+        test_result = analyze_testing_with_diagnostics(files, deps)
+        arch_graph = build_architecture_relationships(
+            files=files,
+            routes=api_result.routes,
+            clients=api_result.clients,
+            databases=db_result.matches,
+            schema=db_result.schema,
+        )
+        module_graph = build_module_architecture_graph(
+            files=files,
+            deps=deps,
+            usage_report=usage_report,
+            arch_graph=arch_graph,
+            routes=api_result.routes,
+            clients=api_result.clients,
+            databases=db_result.matches,
+            schema=db_result.schema,
+            test_matches=test_result.matches,
+            infrastructure=[],
+            agents=[],
+            incomplete_analysis=bool(scan_result.errors),
+            import_facts_by_file=facts_bundle.import_facts_by_file,
+        )
+        return render_architecture_diagrams(module_graph)
 
 
 @lru_cache(maxsize=1)
