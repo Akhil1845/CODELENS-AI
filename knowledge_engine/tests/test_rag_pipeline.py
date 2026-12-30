@@ -227,3 +227,61 @@ def test_rag_resilience_atomic_indexing_and_dimension_isolation(tmp_path: Path) 
     assert d384_sum.indexed_files == 1
     d384_hits = service_d384.retrieve_context("proj_atomic_1", "alpha_handler_v2", top_k=3)
     assert d384_hits.chunks
+
+
+def test_rag_pdf_and_docx_ingestion(tmp_path: Path) -> None:
+    from docx import Document
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    proj = tmp_path / "proj_office_docs"
+    proj.mkdir()
+
+    # Build a minimal valid 1-page PDF with extractable text + secret
+    pdf_path = proj / "architecture.pdf"
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    font_ref = writer._add_object(font)
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font_ref})}
+    )
+    stream = DecodedStreamObject()
+    stream.set_data(
+        b"BT /F1 12 Tf 72 720 Td (CodeLens PDF Vector Store Guide sk-1234567890abcdefghijklmnop) Tj ET"
+    )
+    stream_ref = writer._add_object(stream)
+    page[NameObject("/Contents")] = stream_ref
+    with pdf_path.open("wb") as f:
+        writer.write(f)
+
+    # Build a real DOCX with paragraphs, table, and secret
+    docx_path = proj / "design_spec.docx"
+    doc = Document()
+    doc.add_paragraph("CodeLens DOCX Specification for ChromaDB Retrieval.")
+    table = doc.add_table(rows=1, cols=2)
+    table.rows[0].cells[0].text = "Component"
+    table.rows[0].cells[1].text = "KnowledgeService secret=sk-ant-1234567890abcdefghij"
+    doc.save(str(docx_path))
+
+    service = _make_service(tmp_path)
+    summary = service.ingest_project("proj_docs_1", proj)
+    assert summary.indexed_files == 2
+    assert summary.total_chunks >= 2
+
+    pdf_res = service.retrieve_context("proj_docs_1", "PDF Vector Store Guide", top_k=5)
+    assert pdf_res.chunks
+    assert any(ch.file_path == "architecture.pdf" for ch in pdf_res.chunks)
+    assert all("sk-1234567890" not in ch.content for ch in pdf_res.chunks)
+    assert any(c.file_path == "architecture.pdf" and c.line_start >= 1 for c in pdf_res.citations)
+
+    docx_res = service.retrieve_context("proj_docs_1", "DOCX Specification ChromaDB", top_k=5)
+    assert docx_res.chunks
+    assert any(ch.file_path == "design_spec.docx" for ch in docx_res.chunks)
+    assert all("sk-ant-1234567890" not in ch.content for ch in docx_res.chunks)

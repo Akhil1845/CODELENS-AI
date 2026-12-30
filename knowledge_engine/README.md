@@ -29,7 +29,7 @@ No module may create a second independent RAG pipeline.
 ## Ingestion Workflow
 
 - **File Discovery (`ingestion/file_loader.py`):** Walks `project_path` safely (`safe_resolve_path`), skips ignored directories (`IGNORED_DIRECTORIES`), symlinks, empty files, unsupported extensions, and files exceeding `DEFAULT_MAX_INDEX_FILE_BYTES`.
-- **Code & Document Loaders (`ingestion/code_loader.py`, `ingestion/document_loader.py`):** Reads UTF-8 text and applies `redact_secrets()` before parsing or chunking. `.env` and `.env.<env>` files (except `.env.example`) are skipped completely.
+- **Code & Document Loaders (`ingestion/code_loader.py`, `ingestion/document_loader.py`):** Reads UTF-8 text files, `.pdf` files via `pypdf` (`[Page N]` markers), and `.docx` files via `python-docx` (paragraphs and tables), applying `redact_secrets()` before parsing or chunking. `.env` and `.env.<env>` files (except `.env.example`) are skipped completely.
 - **Incremental Indexing (`indexing/indexer.py`, `metadata/manifest.py`):** Computes SHA-256 content hashes per file and persists them under `storage/chroma/manifests/<project_id>.json`. Unchanged files are skipped, embeddings for new/modified files are computed before deleting stale vectors (so failed embeddings preserve prior vectors and manifests), and deleted files have their vectors removed. Missing `project_path` or corrupted manifest files are handled safely without crashing.
 
 ## Chunking and Embedding
@@ -73,13 +73,24 @@ Configured via environment variables in `backend/app/core/config.py` (see `.env.
 | `RAG_TOP_K_DEFAULT` | Default retrieval chunk count | `5` |
 | `MAX_INDEX_FILE_SIZE_KB` | Max file size eligible for indexing | `2048` |
 
+## Chat & Ollama Endpoints (Consumers of `KnowledgeService` & `ModelRouter`)
+
+- **RAG Chat (`backend/app/api/v1/endpoints/chat.py`, `frontend/src/modules/chatbot/RagChatbotPanel.tsx`):**
+  - `POST /api/v1/chat/ask` — multi-turn persisted conversations retaining recent turns in context, grounded in `KnowledgeService.retrieve_context()` with file/line citations.
+  - `GET /api/v1/chat/{project_id}/conversations` & `GET /api/v1/chat/{project_id}/conversations/{conversation_id}` — persisted conversation history scoped by `project_id` and user ownership.
+  - `GET /api/v1/chat/{project_id}/conversations/search?q=...` — search persisted conversations by title or message content.
+  - `GET /api/v1/chat/{project_id}/conversations/{conversation_id}/export?format=markdown|json` — export conversations with citations.
+- **Ollama Model Manager (`backend/app/api/v1/endpoints/agents.py`, `frontend/src/modules/settings/OllamaModelManager.tsx`):**
+  - `GET /api/v1/agents/models/ollama/status` — probes `OLLAMA_BASE_URL/api/tags` and returns connection status plus installed model metadata.
+  - `POST /api/v1/agents/models/ollama/pull` — streams real-time NDJSON progress events (`status`, `digest`, `completed`, `total`, `percentage`, `error`) from `OLLAMA_BASE_URL/api/pull` with client-abort cancellation support.
+
 ## Test Commands
 
 Run from repository root (`F:\PROJECTS\CODELENS-AI-1`):
 
 ```powershell
 $env:PYTHONPATH = (Get-Location).Path
-.\.venv\Scripts\python.exe -m pytest knowledge_engine/tests -v
+.\.venv\Scripts\python.exe -m pytest knowledge_engine/tests backend/tests/test_chat_and_ollama.py -v
 .\.venv\Scripts\python.exe -m pytest tests/integration/test_end_to_end_flow.py backend/tests/test_api_and_db.py agent_engine/tests/test_specialists.py -v
 ```
 

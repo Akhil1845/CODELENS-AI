@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from shared.enums import AgentStatus, EvidenceStatus, ProjectSourceType, UserRole
 from shared.schemas import (
@@ -186,6 +186,14 @@ class ChatAskRequest(BaseModel):
     provider: str | None = None
     model: str | None = None
 
+    @field_validator("question")
+    @classmethod
+    def _validate_question(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Question must not be empty or whitespace.")
+        return cleaned
+
 
 class ChatAskResponse(BaseModel):
     conversation_id: str
@@ -213,6 +221,18 @@ class AgentRunResponse(BaseModel):
     agent_outputs: dict[str, Any]
     summary: str
     errors: list[str] = Field(default_factory=list)
+
+
+class OllamaPullRequest(BaseModel):
+    model: str = Field(min_length=1, max_length=128)
+
+    @field_validator("model")
+    @classmethod
+    def _validate_model_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or any(ch.isspace() for ch in cleaned):
+            raise ValueError("Model name must be a non-empty identifier without whitespace.")
+        return cleaned
 
 
 class CodeExecuteRequest(BaseModel):

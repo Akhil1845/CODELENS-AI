@@ -55,6 +55,8 @@ SUPPORTED_DOC_EXTENSIONS: dict[str, str] = {
     ".mdx": "markdown",
     ".txt": "text",
     ".rst": "restructuredtext",
+    ".pdf": "pdf",
+    ".docx": "docx",
 }
 
 ALL_INDEXABLE_EXTENSIONS: frozenset[str] = frozenset(

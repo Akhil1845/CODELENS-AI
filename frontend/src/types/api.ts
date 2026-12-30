@@ -118,6 +118,52 @@ export interface ChatAskResponse {
   warnings: string[];
 }
 
+export interface ChatMessageItem {
+  role: "user" | "assistant" | string;
+  content: string;
+  citations?: Citation[];
+  created_at?: string;
+}
+
+export interface ChatConversation {
+  id: string;
+  project_id: string;
+  title: string;
+  messages: ChatMessageItem[];
+  updated_at: string;
+}
+
+export interface OllamaModelInfo {
+  name: string;
+  size?: number | null;
+  digest?: string | null;
+  modified_at?: string | null;
+  details?: {
+    family?: string;
+    parameter_size?: string;
+    quantization_level?: string;
+    [key: string]: unknown;
+  };
+}
+
+export interface OllamaStatusResponse {
+  configured: boolean;
+  reachable: boolean;
+  default_model: string;
+  models: OllamaModelInfo[];
+  error_type?: string | null;
+  error?: string | null;
+}
+
+export interface OllamaPullProgressEvent {
+  status: string;
+  digest?: string;
+  total?: number;
+  completed?: number;
+  percentage?: number;
+  error?: string;
+}
+
 export interface CodeAnalysisReport {
   project_id: string;
   files_analyzed: number;

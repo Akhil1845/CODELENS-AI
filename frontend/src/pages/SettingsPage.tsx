@@ -3,6 +3,7 @@ import { useApp } from '@/stitch/context/AppContext';
 import { API_BASE_URL } from '@/stitch/services/api';
 import { StatusIndicator } from '@/stitch/components/StatusIndicator';
 import { ServerUnreachable } from '@/stitch/components/ServerUnreachable';
+import { OllamaModelManager } from '@/modules/settings/OllamaModelManager';
 
 export function SettingsPage() {
   const {
@@ -85,6 +86,9 @@ export function SettingsPage() {
           {API_BASE_URL}
         </div>
       </section>
+
+      {/* Ollama Model Manager */}
+      <OllamaModelManager />
 
       {/* Service Health */}
       <section id="settings-health" className="flex flex-col gap-sm">
