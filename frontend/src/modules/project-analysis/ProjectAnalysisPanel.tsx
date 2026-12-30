@@ -1,18 +1,35 @@
 import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { EvidenceBadge } from "@/components/EvidenceBadge";
 import { codelensApi } from "@/services/api";
+import type { IntelligenceReport } from "@/types/api";
 
 export function ProjectAnalysisPanel({ projectId }: { projectId: string }) {
+  const reportsQuery = useQuery({
+    queryKey: ["project-reports", projectId],
+    queryFn: () => codelensApi.listProjectReports(projectId),
+    enabled: Boolean(projectId),
+  });
+
   const mutation = useMutation({
     mutationFn: () => codelensApi.analyzeIntelligence(projectId),
+    onSuccess: () => {
+      void reportsQuery.refetch();
+    },
   });
   const graphMutation = useMutation({
     mutationFn: () => codelensApi.getArchitectureGraph(projectId),
   });
 
-  const report = mutation.data;
+  const persistedReport = reportsQuery.data?.find(
+    (r) => r.report_type === "intelligence" && r.payload && typeof r.payload === "object"
+  )?.payload as IntelligenceReport | undefined;
+
+  const report = mutation.data ?? persistedReport;
   const graph = graphMutation.data;
+  const isIncomplete = Boolean(
+    report && ((report.warnings && report.warnings.length > 0) || report.file_count === 0)
+  );
 
   return (
     <div className="space-y-4">
@@ -49,37 +66,96 @@ export function ProjectAnalysisPanel({ projectId }: { projectId: string }) {
         <ArchitectureGraphCard graph={graph} />
       )}
 
+      {reportsQuery.isLoading && !report && (
+        <div className="rounded border border-border bg-canvas p-3 text-xs text-on-surface-muted">
+          Loading persisted intelligence report...
+        </div>
+      )}
+
+      {reportsQuery.isError && !report && (
+        <p className="text-xs text-amber-400">
+          Could not load previous intelligence reports. Run a fresh scan below.
+        </p>
+      )}
+
       {mutation.isError && (
         <p className="text-xs text-rose-400">Analysis request failed. Verify backend connection.</p>
       )}
 
+      {graphMutation.isError && (
+        <p className="text-xs text-rose-400">Architecture graph request failed.</p>
+      )}
+
+      {!reportsQuery.isLoading && !mutation.isPending && !report && !mutation.isError && (
+        <div className="rounded border border-border bg-canvas p-4 text-xs text-on-surface-muted">
+          No intelligence report persisted yet for this workspace. Click{" "}
+          <strong>Run Intelligence Scan</strong> to analyze files, dependencies, APIs, databases,
+          and AI integrations.
+        </div>
+      )}
+
       {report && (
         <div className="space-y-4">
-          <div className="rounded-lg border border-slate-800 bg-surface-950 p-3 text-xs text-slate-300">
-            {report.architecture_summary}
+          <div className="rounded-lg border border-slate-800 bg-surface-950 p-3 space-y-2 text-xs text-slate-300">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-slate-100">Coverage &amp; Summary</span>
+              <span className="font-mono text-slate-400">
+                {report.file_count ?? 0} files · {report.total_lines ?? 0} lines
+                {isIncomplete ? " · incomplete/warnings" : ""}
+              </span>
+            </div>
+            <p>{report.architecture_summary || "No architectural summary generated."}</p>
           </div>
+
+          {report.warnings && report.warnings.length > 0 && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200 space-y-1">
+              <div className="font-semibold">Analysis Warnings &amp; Coverage Gaps</div>
+              <ul className="list-disc pl-4 space-y-0.5">
+                {report.warnings.map((w, idx) => (
+                  <li key={idx}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {[
-              { label: "Languages", items: report.languages },
-              { label: "Frameworks", items: report.frameworks },
-              { label: "Databases & Vector Stores", items: report.databases },
-              { label: "LLM Integrations", items: report.llms },
-              { label: "AI Agents", items: report.agents },
-              { label: "RAG Pipelines", items: report.rag_components },
+              { label: "Languages", items: report.languages ?? [] },
+              { label: "Frameworks", items: report.frameworks ?? [] },
+              { label: "Dependencies", items: report.dependencies ?? [] },
+              { label: "Databases & Vector Stores", items: report.databases ?? [] },
+              { label: "APIs & Endpoints", items: report.apis ?? [] },
+              { label: "LLM Integrations", items: report.llms ?? [] },
+              { label: "AI Agents", items: report.agents ?? [] },
+              { label: "RAG Pipelines", items: report.rag_components ?? [] },
+              { label: "Infrastructure & DevOps", items: report.infrastructure ?? [] },
             ].map((group) => (
               <div
                 key={group.label}
                 className="rounded-lg border border-slate-800 bg-surface-950/70 p-3"
               >
-                <div className="text-xs font-semibold text-slate-300 mb-2">{group.label}</div>
+                <div className="text-xs font-semibold text-slate-300 mb-2">
+                  {group.label} ({group.items.length})
+                </div>
                 {group.items.length === 0 ? (
                   <EvidenceBadge status="not_detected" />
                 ) : (
                   <ul className="space-y-1.5">
                     {group.items.map((item, idx) => (
-                      <li key={`${item.name}-${idx}`} className="flex items-center justify-between text-xs">
-                        <span className="text-slate-200">{item.name}</span>
-                        <EvidenceBadge status={item.status} />
+                      <li key={`${item.name}-${idx}`} className="text-xs space-y-0.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-200">
+                            {item.name}
+                            {item.version ? ` (${item.version})` : ""}
+                          </span>
+                          <EvidenceBadge status={item.status} />
+                        </div>
+                        {item.evidence && item.evidence.length > 0 && (
+                          <div className="text-[11px] font-mono text-slate-400 truncate">
+                            {item.evidence[0].file_path ?? item.evidence[0].source}
+                            {item.evidence[0].line_start ? `:${item.evidence[0].line_start}` : ""}
+                          </div>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -87,6 +163,33 @@ export function ProjectAnalysisPanel({ projectId }: { projectId: string }) {
               </div>
             ))}
           </div>
+
+          {report.findings && report.findings.length > 0 && (
+            <div className="rounded-lg border border-slate-800 bg-surface-950/70 p-3 space-y-2">
+              <div className="text-xs font-semibold text-slate-300">
+                Intelligence Findings ({report.findings.length})
+              </div>
+              <ul className="space-y-1.5">
+                {report.findings.map((f) => (
+                  <li key={f.id} className="text-xs border-t border-slate-800 pt-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-slate-200">
+                        [{f.severity}] {f.title}
+                      </span>
+                      <EvidenceBadge status={f.evidence_status} />
+                    </div>
+                    <p className="text-slate-400">{f.description}</p>
+                    {f.file_path && (
+                      <div className="font-mono text-[11px] text-slate-500">
+                        {f.file_path}
+                        {f.line_start ? `:${f.line_start}` : ""}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
     </div>

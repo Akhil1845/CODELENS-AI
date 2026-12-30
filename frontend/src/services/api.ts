@@ -418,6 +418,21 @@ export const codelensApi = {
     return data;
   },
 
+  listProjectReports: async (projectId: string) => {
+    const { data } = await apiClient.get<
+      Array<{
+        id: string;
+        project_id: string;
+        report_type: string;
+        evidence_status: string;
+        summary: string;
+        payload: Record<string, unknown>;
+        created_at: string;
+      }>
+    >(`/reports/${encodeURIComponent(projectId)}`);
+    return data;
+  },
+
   getArchitectureGraph: async (projectId: string) => {
     const { data } = await apiClient.post<{
       project_id: string;
