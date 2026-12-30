@@ -8,7 +8,7 @@ from collections import defaultdict, deque
 from datetime import UTC, datetime
 from pathlib import Path
 
-from shared.utilities import safe_resolve_path, validate_project_id
+from shared.utilities import redact_secrets, safe_resolve_path, validate_project_id
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,7 @@ class ProjectMemoryStore:
         self._load_if_needed(pid)
         self._history[pid].append(
             {
-                "query": query,
+                "query": redact_secrets(query),
                 "matched_files": list(matched_files),
                 "recorded_at": datetime.now(UTC).isoformat(),
             }

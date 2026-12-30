@@ -157,3 +157,73 @@ def test_rag_metadata_filtering_persistence_and_memory(tmp_path: Path) -> None:
 
     deleted_res = service_2.retrieve_context("proj_persist_1", "Architecture Overview", top_k=5)
     assert all(ch.file_path != "GUIDE.md" for ch in deleted_res.chunks)
+
+
+def test_rag_resilience_atomic_indexing_and_dimension_isolation(tmp_path: Path) -> None:
+    proj = tmp_path / "proj_resilience"
+    proj.mkdir()
+    (proj / "alpha.py").write_text(
+        "def alpha_handler() -> str:\n"
+        '    """Original alpha handler."""\n'
+        '    return "alpha"\n',
+        encoding="utf-8",
+    )
+
+    service = _make_service(tmp_path)
+    first = service.ingest_project("proj_atomic_1", proj)
+    assert first.indexed_files == 1
+
+    # Secret in query must be redacted before persisting in project memory
+    service.retrieve_context("proj_atomic_1", "alpha_handler sk-1234567890abcdefghijklmnop")
+    mem = service.pipeline.memory.get_recent("proj_atomic_1")
+    assert all("sk-1234567890" not in str(entry["query"]) for entry in mem)
+
+    # Corrupted manifest and memory files must not crash
+    (tmp_path / "manifests" / "proj_atomic_1.json").write_text("{bad json", encoding="utf-8")
+    (tmp_path / "memory" / "proj_atomic_1.json").write_text("{bad json", encoding="utf-8")
+    service_corrupt = _make_service(tmp_path)
+    assert service_corrupt.pipeline.memory.get_recent("proj_atomic_1") == []
+
+    # Re-establish clean index, then simulate embedding failure on modified file
+    service_corrupt.reindex_project("proj_atomic_1", proj)
+    (proj / "alpha.py").write_text(
+        "def alpha_handler_v2() -> str:\n"
+        '    """Modified alpha handler."""\n'
+        '    return "v2"\n',
+        encoding="utf-8",
+    )
+
+    class _FailingEmbedder(HashingFallbackEmbeddingProvider):
+        def embed_texts(self, texts: list[str]) -> list[list[float]]:
+            raise RuntimeError("Simulated embedding outage")
+
+    failing_service = KnowledgeService(
+        embedder=_FailingEmbedder(),
+        vector_store=service_corrupt.vector_store,
+        manifest_dir=tmp_path / "manifests",
+        memory_dir=tmp_path / "memory",
+    )
+    failed_run = failing_service.ingest_project("proj_atomic_1", proj)
+    assert failed_run.indexed_files == 0
+    assert any("Simulated embedding outage" in err for err in failed_run.errors)
+
+    # Original chunks must still be intact after failed embedding
+    intact = service_corrupt.retrieve_context("proj_atomic_1", "Original alpha handler", top_k=3)
+    assert intact.chunks
+    assert "alpha_handler" in intact.chunks[0].content
+
+    # Switching embedding dimensions uses a separate collection instead of raising InvalidDimensionException
+    try:
+        store_d384 = ChromaVectorStore(persist_dir=tmp_path / "chroma", embedding_dimension=384)
+    except Exception:
+        store_d384 = InMemoryVectorStore()
+    service_d384 = KnowledgeService(
+        embedder=HashingFallbackEmbeddingProvider(dimension=384),
+        vector_store=store_d384,
+        manifest_dir=tmp_path / "manifests_d384",
+        memory_dir=tmp_path / "memory_d384",
+    )
+    d384_sum = service_d384.ingest_project("proj_atomic_1", proj)
+    assert d384_sum.indexed_files == 1
+    d384_hits = service_d384.retrieve_context("proj_atomic_1", "alpha_handler_v2", top_k=3)
+    assert d384_hits.chunks

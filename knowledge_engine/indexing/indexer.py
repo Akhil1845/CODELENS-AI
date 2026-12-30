@@ -67,11 +67,9 @@ class ProjectIndexer:
         current_rel_paths: set[str] = set()
         deleted_chunks = 0
 
-        if not incremental:
-            deleted_chunks += self.vector_store.delete_project(pid)
-
         docs_meta: list[dict[str, Any]] = []
         chunks_to_upsert: list[CodeChunk] = []
+        modified_rel_paths: list[str] = []
         indexed_files = 0
         errors: list[str] = []
 
@@ -98,7 +96,7 @@ class ProjectIndexer:
                     continue
 
                 if incremental and loaded.relative_path in previous_manifest:
-                    deleted_chunks += self.vector_store.delete_file_chunks(pid, loaded.relative_path)
+                    modified_rel_paths.append(loaded.relative_path)
 
                 file_chunks = chunk_loaded_file(
                     project_id=pid,
@@ -135,18 +133,37 @@ class ProjectIndexer:
                 }
             )
 
-        # Remove vectors for files deleted from workspace since last index
-        if incremental:
+        # Compute embeddings before mutating existing vectors so failed embeddings preserve prior state.
+        embeddings: list[list[float]] = []
+        if chunks_to_upsert:
+            try:
+                embeddings = self.embedder.embed_texts([c.content for c in chunks_to_upsert])
+            except Exception as exc:
+                logger.exception("Failed to generate embeddings for project %s", pid)
+                errors.append(f"Embedding failed: {type(exc).__name__}: {exc}")
+                return IndexRunOutput(
+                    indexed_files=0,
+                    skipped_files=len(skipped),
+                    total_chunks=0,
+                    deleted_chunks=0,
+                    documents_meta=[],
+                    errors=errors,
+                )
+
+        if not incremental:
+            deleted_chunks += self.vector_store.delete_project(pid)
+        else:
+            for mod_path in modified_rel_paths:
+                deleted_chunks += self.vector_store.delete_file_chunks(pid, mod_path)
             for old_path in set(previous_manifest.keys()) - current_rel_paths:
                 deleted_chunks += self.vector_store.delete_file_chunks(pid, old_path)
 
         if chunks_to_upsert:
             try:
-                embeddings = self.embedder.embed_texts([c.content for c in chunks_to_upsert])
                 self.vector_store.upsert_chunks(pid, chunks_to_upsert, embeddings)
             except Exception as exc:
-                logger.exception("Failed to embed/upsert chunks for project %s", pid)
-                errors.append(f"Embedding/upsert failed: {type(exc).__name__}: {exc}")
+                logger.exception("Failed to upsert chunks for project %s", pid)
+                errors.append(f"Vector upsert failed: {type(exc).__name__}: {exc}")
                 return IndexRunOutput(
                     indexed_files=0,
                     skipped_files=len(skipped),

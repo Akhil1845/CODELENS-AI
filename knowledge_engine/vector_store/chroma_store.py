@@ -63,7 +63,13 @@ class ChromaVectorStore(VectorStoreAdapter):
 
     COLLECTION_NAME = "codelens_project_chunks"
 
-    def __init__(self, persist_dir: Path | str = "./storage/chroma", host: str = "", port: int = 8001) -> None:
+    def __init__(
+        self,
+        persist_dir: Path | str = "./storage/chroma",
+        host: str = "",
+        port: int = 8001,
+        embedding_dimension: int | None = None,
+    ) -> None:
         import chromadb
 
         if host:
@@ -74,8 +80,13 @@ class ChromaVectorStore(VectorStoreAdapter):
             path.mkdir(parents=True, exist_ok=True)
             self._client = chromadb.PersistentClient(path=str(path))
             self._mode = f"chromadb_persistent:{path}"
+        collection_name = (
+            f"{self.COLLECTION_NAME}_d{embedding_dimension}"
+            if embedding_dimension is not None
+            else self.COLLECTION_NAME
+        )
         self._collection = self._client.get_or_create_collection(
-            name=self.COLLECTION_NAME,
+            name=collection_name,
             metadata={"hnsw:space": "cosine"},
         )
 

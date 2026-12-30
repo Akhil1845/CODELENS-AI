@@ -30,7 +30,7 @@ No module may create a second independent RAG pipeline.
 
 - **File Discovery (`ingestion/file_loader.py`):** Walks `project_path` safely (`safe_resolve_path`), skips ignored directories (`IGNORED_DIRECTORIES`), symlinks, empty files, unsupported extensions, and files exceeding `DEFAULT_MAX_INDEX_FILE_BYTES`.
 - **Code & Document Loaders (`ingestion/code_loader.py`, `ingestion/document_loader.py`):** Reads UTF-8 text and applies `redact_secrets()` before parsing or chunking. `.env` and `.env.<env>` files (except `.env.example`) are skipped completely.
-- **Incremental Indexing (`indexing/indexer.py`, `metadata/manifest.py`):** Computes SHA-256 content hashes per file and persists them under `storage/chroma/manifests/<project_id>.json`. Unchanged files are skipped, modified files have stale vectors deleted before upsert, and deleted files have their vectors removed. Missing `project_path` inputs return explicit errors without clearing existing manifests.
+- **Incremental Indexing (`indexing/indexer.py`, `metadata/manifest.py`):** Computes SHA-256 content hashes per file and persists them under `storage/chroma/manifests/<project_id>.json`. Unchanged files are skipped, embeddings for new/modified files are computed before deleting stale vectors (so failed embeddings preserve prior vectors and manifests), and deleted files have their vectors removed. Missing `project_path` or corrupted manifest files are handled safely without crashing.
 
 ## Chunking and Embedding
 
@@ -43,7 +43,7 @@ No module may create a second independent RAG pipeline.
 
 ## Vector Storage
 
-- **Primary Store (`vector_store/chroma_store.py`):** `ChromaVectorStore` uses `chromadb.PersistentClient` (default `./storage/chroma`) or `chromadb.HttpClient` when `CHROMA_HOST` is set.
+- **Primary Store (`vector_store/chroma_store.py`):** `ChromaVectorStore` uses `chromadb.PersistentClient` (default `./storage/chroma`) or `chromadb.HttpClient` when `CHROMA_HOST` is set. When `embedding_dimension` is provided by `KnowledgeService`, collections are scoped as `codelens_project_chunks_d<dim>` so switching embedding providers never triggers dimension-mismatch errors.
 - **Project Isolation:** All upserts, queries, scans, and deletions validate `project_id` (`validate_project_id`) and enforce `{"project_id": project_id}` metadata filters; cross-project mismatches raise `ProjectIsolationError`.
 - **Batching & Fallback:** Upserts are batched in slices of 500 chunks. If ChromaDB initialization fails, `KnowledgeService` logs a warning and falls back to `InMemoryVectorStore`.
 

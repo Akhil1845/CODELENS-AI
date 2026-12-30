@@ -41,11 +41,13 @@ class KnowledgeService:
         if vector_store is not None:
             self.vector_store = vector_store
         else:
+            embedding_dim = getattr(self.embedder, "dimension", None)
             try:
                 self.vector_store = ChromaVectorStore(
                     persist_dir=settings.chroma_persist_dir,
                     host=settings.chroma_host,
                     port=settings.chroma_port,
+                    embedding_dimension=embedding_dim if isinstance(embedding_dim, int) else None,
                 )
             except Exception as exc:
                 logger.warning(
