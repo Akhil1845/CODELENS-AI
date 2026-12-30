@@ -236,25 +236,104 @@ class AgentApprovalRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=2000)
 
 
+class DetailedCodeAnalysisReport(CodeAnalysisReport):
+    languages: dict[str, int] = Field(default_factory=dict)
+    imports: list[dict[str, Any]] = Field(default_factory=list)
+    call_graph: list[dict[str, Any]] = Field(default_factory=list)
+    circular_dependencies: list[list[str]] = Field(default_factory=list)
+    dead_code: list[dict[str, Any]] = Field(default_factory=list)
+    maintainability_score: float = 0.0
+    file_metrics: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class CodeExecuteRequest(BaseModel):
     project_id: str
     language: str = "python"
     entrypoint: str | None = None
     code: str | None = None
     timeout_seconds: int = Field(default=15, ge=1, le=60)
+    capture_trace: bool = True
+    max_trace_steps: int = Field(default=500, ge=1, le=2000)
+
+
+class DetailedExecutionResult(ExecutionResult):
+    trace_steps: list[dict[str, Any]] = Field(default_factory=list)
+    trace_status: str = EvidenceStatus.NOT_DETECTED.value
+    trace_backend: str | None = None
 
 
 class DebugTraceRequest(BaseModel):
     project_id: str
     traceback_text: str = Field(min_length=1, max_length=20000)
+    expected_output: str | None = None
+    actual_output: str | None = None
 
 
 class DebugTraceResponse(BaseModel):
     project_id: str
+    language: str = "unknown"
     exception_type: str | None = None
     exception_message: str | None = None
     frames: list[dict[str, Any]] = Field(default_factory=list)
+    failing_frame: dict[str, Any] | None = None
+    output_comparison: dict[str, Any] = Field(default_factory=dict)
     status: EvidenceStatus
+
+
+class BugReproduceRequest(BaseModel):
+    project_id: str
+    traceback_text: str = ""
+    error_description: str = ""
+    target_file: str | None = None
+    repro_code: str | None = None
+    language: str = "python"
+    expected_output: str | None = None
+    actual_output: str | None = None
+    proposed_patched_code: str | None = None
+
+
+class BugReproduceResponse(BaseModel):
+    session_id: str
+    project_id: str
+    target_file: str | None = None
+    language: str = "python"
+    parsed_trace: dict[str, Any] = Field(default_factory=dict)
+    output_comparison: dict[str, Any] = Field(default_factory=dict)
+    reproduced: bool = False
+    reproduction_status: str
+    sandbox_execution: dict[str, Any] = Field(default_factory=dict)
+    trace_steps: list[dict[str, Any]] = Field(default_factory=list)
+    minimal_failing_test: str = ""
+    proposed_diff: str = ""
+    risk_assessment: dict[str, Any] = Field(default_factory=dict)
+    approval_status: str
+    patch_applied: bool = False
+    rollback_available: bool = False
+
+
+class BugPatchApplyRequest(BaseModel):
+    project_id: str
+    session_id: str
+    approved: bool = False
+    patched_content_override: str | None = None
+
+
+class BugRollbackRequest(BaseModel):
+    project_id: str
+    session_id: str
+
+
+class BugPatchActionResponse(BaseModel):
+    session_id: str
+    project_id: str
+    target_file: str | None = None
+    approval_status: str
+    patch_applied: bool = False
+    rollback_available: bool = False
+    rolled_back: bool = False
+    proposed_diff: str = ""
+    regression_status: str | None = None
+    regression_result: dict[str, Any] | None = None
 
 
 class TestGenerateRequest(BaseModel):
@@ -503,6 +582,11 @@ __all__ = [
     "AuditLogResponse",
     "AuthResponse",
     "BackgroundJobResponse",
+    "BugPatchActionResponse",
+    "BugPatchApplyRequest",
+    "BugReproduceRequest",
+    "BugReproduceResponse",
+    "BugRollbackRequest",
     "ChatAskRequest",
     "ChatAskResponse",
     "CodeAnalysisReport",
@@ -512,6 +596,8 @@ __all__ = [
     "DeleteProjectRequest",
     "DebugTraceRequest",
     "DebugTraceResponse",
+    "DetailedCodeAnalysisReport",
+    "DetailedExecutionResult",
     "DeploymentHealthRequest",
     "DeploymentPrepareRequest",
     "DevOpsActionProposal",

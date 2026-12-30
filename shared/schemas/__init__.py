@@ -167,6 +167,7 @@ class CodeAnalysisReport(BaseModel):
 
     project_id: str
     files_analyzed: int = 0
+    languages: dict[str, int] = Field(default_factory=dict)
     symbols: list[CodeSymbol] = Field(default_factory=list)
     findings: list[Finding] = Field(default_factory=list)
     average_complexity: float = 0.0
