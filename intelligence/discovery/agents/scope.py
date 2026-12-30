@@ -43,6 +43,8 @@ class VarBinding:
     kind: str
     obj_id: str | None = None
     symbol: str | None = None
+    # Composed termination-condition class names (e.g., A() | B() or A() & B()).
+    symbols: tuple[str, ...] = ()
 
 
 def dotted_name(node: ast.expr) -> str | None:

@@ -693,3 +693,498 @@ def test_codelens_base_agent_module_alias() -> None:
     assert ba.evidence[0].details["subclasses"] == [
         {"class_name": "S", "file_path": "aliased_mod.py", "line_start": 2}
     ]
+
+
+# ---------------------------------------------------------------------------
+# Phase B2.2 — CrewAI & AutoGen discovery tests
+# ---------------------------------------------------------------------------
+
+
+def test_crewai_construction_aliases_process_decorators_and_no_prompt_leak() -> None:
+    desc_sentinel = "CONFIDENTIAL_TASK_DESCRIPTION_999"
+    goal_sentinel = "CONFIDENTIAL_AGENT_GOAL_888"
+    backstory_sentinel = "CONFIDENTIAL_BACKSTORY_777"
+    src = _src_file(
+        "crew_app.py",
+        "from crewai import Agent as CrewAgent, Crew as C, Process as Proc, Task as T\n"
+        "from crewai.project import CrewBase, agent, crew, llm, task, tool\n"
+        "\n"
+        "@CrewBase\n"
+        "class ResearchCrew:\n"
+        "    @llm\n"
+        "    def primary_llm(self):\n"
+        "        return None\n"
+        "    @tool\n"
+        "    def search_tool(self):\n"
+        "        return None\n"
+        "    @agent\n"
+        "    def researcher(self):\n"
+        f"        return CrewAgent(role='Analyst', goal='{goal_sentinel}', backstory='{backstory_sentinel}')\n"
+        "    @task\n"
+        "    def research_task(self):\n"
+        f"        return T(description='{desc_sentinel}', expected_output='report')\n"
+        "    @crew\n"
+        "    def assemble(self):\n"
+        "        return C(agents=[], tasks=[], process=Proc.hierarchical)\n"
+        "\n"
+        "def run():\n"
+        "    c = C(agents=[], tasks=[], process=Proc.sequential)\n"
+        "    alias = c\n"
+        "    alias.kickoff()\n"
+        "    C(agents=[], tasks=[], process=Proc.sequential).kickoff_async()\n",
+    )
+
+    matches = {m.name: m for m in detect_agents([src], [_dep("crewai"), _dep("crewai-tools")])}
+    assert set(matches.keys()) == {"CrewAI"}
+    crew_match = matches["CrewAI"]
+    assert crew_match.status == EvidenceStatus.SOURCE_CONFIRMED
+    assert crew_match.category == "ai_agent_framework"
+    det = crew_match.evidence[0].details
+    assert det["framework"] == "crewai"
+    assert det["agent_types"] == ["Agent"]
+    assert det["agent_count"] == 1
+    assert det["task_count"] == 1
+    assert det["crew_count"] == 3
+    assert det["kickoff_count"] == 2
+    assert det["crew_base_count"] == 1
+    assert det["decorated_agent_count"] == 1
+    assert det["decorated_task_count"] == 1
+    assert det["decorated_crew_count"] == 1
+    assert det["decorated_llm_count"] == 1
+    assert det["decorated_tool_count"] == 1
+    assert det["process_types"] == ["hierarchical", "sequential"]
+    assert det["related_packages"] == ["crewai-tools"]
+    assert det["crew_bases"] == [
+        {
+            "class_name": "ResearchCrew",
+            "file_path": "crew_app.py",
+            "line_start": 4,
+            "decorated_agents": ["researcher"],
+            "decorated_tasks": ["research_task"],
+            "decorated_crews": ["assemble"],
+            "decorated_llms": ["primary_llm"],
+            "decorated_tools": ["search_tool"],
+            "decorated_truncated": False,
+        }
+    ]
+    # Full serialized TechnologyMatch (including snippets and details) must exclude free text.
+    serialized_crew = json.dumps(crew_match.model_dump(mode="json"))
+    assert desc_sentinel not in serialized_crew
+    assert goal_sentinel not in serialized_crew
+    assert backstory_sentinel not in serialized_crew
+    assert all(ev.snippet is None for ev in crew_match.evidence if ev.collector == "agent_detector" and ev.details.get("evidence_kind") != "manifest")
+
+
+def test_crewai_manifest_import_confidence_and_crewai_tools_not_standalone() -> None:
+    # crewai-tools alone must NOT create a standalone CrewAI match.
+    assert detect_agents([], [_dep("crewai-tools")]) == []
+
+    # Manifest-only crewai -> CONFIGURATION_CONFIRMED.
+    manifest_matches = {m.name: m for m in detect_agents([], [_dep("crewai")])}
+    assert set(manifest_matches.keys()) == {"CrewAI"}
+    assert manifest_matches["CrewAI"].status == EvidenceStatus.CONFIGURATION_CONFIRMED
+
+    # Import-only crewai -> INFERRED.
+    imp_src = _src_file("crew_imp.py", "from crewai import Agent, Task, Crew\n")
+    imp_matches = {m.name: m for m in detect_agents([imp_src], [_dep("crewai")])}
+    assert imp_matches["CrewAI"].status == EvidenceStatus.INFERRED
+    assert imp_matches["CrewAI"].evidence[0].details["agent_count"] == 0
+
+
+def test_autogen_v04_agentchat_teams_and_core_subclasses_decorators() -> None:
+    stop_sentinel = "STOP_PHRASE_SECRET_456"
+    agentchat_src = _src_file(
+        "ag_chat.py",
+        "from autogen_agentchat.agents import (\n"
+        "    AssistantAgent,\n"
+        "    UserProxyAgent,\n"
+        "    CodeExecutorAgent,\n"
+        ")\n"
+        "from autogen_agentchat.teams import RoundRobinGroupChat, SelectorGroupChat\n"
+        "from autogen_agentchat.conditions import MaxMessageTermination, TextMentionTermination\n"
+        "\n"
+        "a1 = AssistantAgent('assistant', model_client=None)\n"
+        "u1 = UserProxyAgent('user')\n"
+        f"term = TextMentionTermination('{stop_sentinel}') | MaxMessageTermination(10)\n"
+        "team1 = RoundRobinGroupChat([a1, u1], termination_condition=term)\n"
+        "team2 = SelectorGroupChat([a1, u1], model_client=None)\n"
+        "team1.run()\n",
+    )
+    core_src = _src_file(
+        "ag_core.py",
+        "from autogen_core import (\n"
+        "    BaseAgent as AGBase,\n"
+        "    RoutedAgent,\n"
+        "    SingleThreadedAgentRuntime,\n"
+        "    default_subscription,\n"
+        "    message_handler,\n"
+        "    type_subscription,\n"
+        ")\n"
+        "\n"
+        "@default_subscription\n"
+        "class Worker(RoutedAgent):\n"
+        "    @message_handler\n"
+        "    async def handle(self, message, ctx):\n"
+        "        return None\n"
+        "\n"
+        "@type_subscription(topic_type='jobs')\n"
+        "class OtherWorker(AGBase):\n"
+        "    pass\n"
+        "\n"
+        "rt = SingleThreadedAgentRuntime()\n"
+        "rt.start()\n",
+    )
+
+    matches = {m.name: m for m in detect_agents([agentchat_src, core_src], [])}
+    # Crucial: autogen_core.BaseAgent must NOT trigger CodeLens BaseAgent Specialist!
+    assert set(matches.keys()) == {"AutoGen"}
+    ag = matches["AutoGen"]
+    assert ag.status == EvidenceStatus.SOURCE_CONFIRMED
+    assert ag.category == "ai_agent_framework"
+    det = ag.evidence[0].details
+    assert det["framework"] == "autogen"
+    assert det["api_generation"] == "v0_4_plus"
+    assert det["api_generations"] == ["v0_4_plus"]
+    assert det["agent_count"] == 2
+    assert det["team_count"] == 2
+    assert det["runtime_count"] == 1
+    assert det["subclass_count"] == 2
+    assert det["decorator_count"] == 3
+    assert set(det["decorator_names"]) == {
+        "default_subscription",
+        "message_handler",
+        "type_subscription",
+    }
+    assert set(det["team_types"]) == {"RoundRobinGroupChat", "SelectorGroupChat"}
+    assert set(det["termination_types"]) == {"MaxMessageTermination", "TextMentionTermination"}
+    assert {s["class_name"] for s in det["subclasses"]} == {"Worker", "OtherWorker"}
+    assert det["teams"][0]["participants"] == [
+        {"var": "a1", "agent_type": "AssistantAgent"},
+        {"var": "u1", "agent_type": "UserProxyAgent"},
+    ]
+    assert det["teams"][0]["termination_types"] == [
+        "MaxMessageTermination",
+        "TextMentionTermination",
+    ]
+    assert stop_sentinel not in json.dumps(ag.model_dump(mode="json"))
+
+
+def test_autogen_v02_legacy_mixed_generations_and_module_aliases() -> None:
+    v02_src = _src_file(
+        "legacy_ag.py",
+        "import autogen\n"
+        "from autogen.agentchat import GroupChat, GroupChatManager\n"
+        "assistant = autogen.AssistantAgent('a')\n"
+        "user = autogen.UserProxyAgent('u')\n"
+        "assistant.initiate_chat(user, message='hi')\n"
+        "gc = GroupChat(agents=[assistant, user])\n"
+        "mgr = GroupChatManager(groupchat=gc)\n",
+    )
+    v04_src = _src_file(
+        "modern_ag.py",
+        "import autogen_agentchat.agents as ag_agents\n"
+        "bot = ag_agents.AssistantAgent('bot', model_client=None)\n",
+    )
+
+    # Legacy-only -> api_generation == v0_2.
+    v02_only = {m.name: m for m in detect_agents([v02_src], [])}
+    assert set(v02_only.keys()) == {"AutoGen"}
+    det_v02 = v02_only["AutoGen"].evidence[0].details
+    assert det_v02["api_generation"] == "v0_2"
+    assert det_v02["team_count"] == 2
+    assert set(det_v02["team_types"]) == {"GroupChat", "GroupChatManager"}
+
+    # Both v0.2 and v0.4+ -> single AutoGen match with api_generation == mixed.
+    mixed = {m.name: m for m in detect_agents([v02_src, v04_src], [])}
+    assert set(mixed.keys()) == {"AutoGen"}
+    det_mixed = mixed["AutoGen"].evidence[0].details
+    assert det_mixed["api_generation"] == "mixed"
+    assert det_mixed["api_generations"] == ["v0_2", "v0_4_plus"]
+    assert det_mixed["agent_count"] == 3
+
+
+def test_autogen_manifest_import_and_ext_only_confidence() -> None:
+    # Bare `autogen` package name must NOT produce a match.
+    assert detect_agents([], [_dep("autogen")]) == []
+
+    # Legacy pyautogen manifest-only -> CONFIGURATION_CONFIRMED (v0_2).
+    v02_m = {m.name: m for m in detect_agents([], [_dep("pyautogen")])}
+    assert v02_m["AutoGen"].status == EvidenceStatus.CONFIGURATION_CONFIRMED
+    assert v02_m["AutoGen"].evidence[0].details["api_generation"] == "v0_2"
+
+    # Modern autogen-agentchat manifest-only -> CONFIGURATION_CONFIRMED (v0_4_plus).
+    v04_m = {m.name: m for m in detect_agents([], [_dep("autogen-agentchat")])}
+    assert v04_m["AutoGen"].status == EvidenceStatus.CONFIGURATION_CONFIRMED
+    assert v04_m["AutoGen"].evidence[0].details["api_generation"] == "v0_4_plus"
+
+    # autogen_ext model-client import AND instantiation must NOT become SOURCE_CONFIRMED.
+    ext_src = _src_file(
+        "ext_only.py",
+        "from autogen_ext.models.openai import OpenAIChatCompletionClient\n"
+        "client = OpenAIChatCompletionClient(model='gpt-4o')\n",
+    )
+    ext_m = {m.name: m for m in detect_agents([ext_src], [_dep("autogen-ext")])}
+    assert ext_m["AutoGen"].status == EvidenceStatus.INFERRED
+    assert ext_m["AutoGen"].evidence[0].details["ext_imports"] == ["autogen_ext.models.openai"]
+
+
+def test_crewai_and_autogen_false_positive_protection() -> None:
+    files = [
+        _src_file(
+            "fake_crewai.py",
+            "class Agent: pass\n"
+            "class Task: pass\n"
+            "class Crew: pass\n"
+            "class Process:\n"
+            "    sequential = 'seq'\n"
+            "def CrewBase(cls): return cls\n"
+            "def agent(fn): return fn\n"
+            "@CrewBase\n"
+            "class Fake:\n"
+            "    @agent\n"
+            "    def run(self): return Agent()\n"
+            "c = Crew(process=Process.sequential)\n"
+            "t = Task()\n",
+        ),
+        _src_file(
+            "fake_autogen.py",
+            "import autogen\n"
+            "autogen.generate_schema()\n"
+            "from autogen import unrelated_helper\n"
+            "unrelated_helper()\n"
+            "class AssistantAgent: pass\n"
+            "def message_handler(fn): return fn\n"
+            "@message_handler\n"
+            "def handle(): return AssistantAgent()\n",
+        ),
+        _src_file(
+            "shadowed_aliases.py",
+            "from crewai import Agent\n"
+            "from autogen_agentchat.agents import AssistantAgent\n"
+            "def f(Agent, AssistantAgent):\n"
+            "    return Agent(), AssistantAgent()\n"
+            "class Agent: pass\n"
+            "AssistantAgent = object\n"
+            "x = Agent()\n"
+            "y = AssistantAgent()\n",
+        ),
+        _src_file(
+            "comments_and_strings.py",
+            '"""from crewai import Crew; Crew(); from autogen_agentchat.agents import AssistantAgent"""\n'
+            "# from crewai import Agent\n"
+            "MSG = 'RoundRobinGroupChat([a1])'\n",
+        ),
+        _src_file(
+            "other_frameworks_only.py",
+            "from langgraph.graph import StateGraph\n"
+            "from langchain.agents import AgentExecutor\n"
+            "g = StateGraph(dict)\n"
+            "ex = AgentExecutor(agent=None, tools=[])\n",
+        ),
+        _src_file(
+            "broken_syntax.py",
+            "from crewai import Crew\n"
+            "from autogen_agentchat.agents import AssistantAgent\n"
+            "c = Crew(agents=[\n",
+        ),
+    ]
+
+    matches = {m.name: m for m in detect_agents(files, [])}
+    # Only LangGraph & LangChain confirmed; shadowed imports stay INFERRED at most (never SOURCE_CONFIRMED).
+    assert matches["LangGraph Orchestrator"].status == EvidenceStatus.SOURCE_CONFIRMED
+    assert matches["LangChain AgentExecutor"].status == EvidenceStatus.SOURCE_CONFIRMED
+    assert matches["CrewAI"].status == EvidenceStatus.INFERRED
+    assert matches["CrewAI"].evidence[0].details["source_parse_errors"] == 1
+    assert matches["CrewAI"].evidence[0].details["source_verification"] == "unknown"
+    assert matches["AutoGen"].status == EvidenceStatus.INFERRED
+    assert matches["AutoGen"].evidence[0].details["source_parse_errors"] == 1
+    assert matches["AutoGen"].evidence[0].details["source_verification"] == "unknown"
+
+    # Without shadowed imports, fake classes and unrelated `import autogen` return empty.
+    assert detect_agents(files[:2] + files[3:4], []) == []
+
+
+def test_service_integration_distinct_matches_langgraph_crewai_autogen(tmp_path: Path) -> None:
+    (tmp_path / "requirements.txt").write_text(
+        "langgraph>=0.2.45\ncrewai>=0.80.0\nautogen-agentchat>=0.4.0\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "graph.py").write_text(
+        "from langgraph.graph import END, START, StateGraph\n"
+        "g = StateGraph(dict)\n"
+        "g.add_node('step', lambda s: s)\n"
+        "g.add_edge(START, 'step')\n"
+        "g.add_edge('step', END)\n"
+        "app = g.compile()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "crew.py").write_text(
+        "from crewai import Agent, Crew, Process, Task\n"
+        "a = Agent(role='r', goal='g', backstory='b')\n"
+        "t = Task(description='d', expected_output='e')\n"
+        "c = Crew(agents=[a], tasks=[t], process=Process.sequential)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "ag.py").write_text(
+        "from autogen_agentchat.agents import AssistantAgent\n"
+        "from autogen_agentchat.teams import RoundRobinGroupChat\n"
+        "bot = AssistantAgent('bot', model_client=None)\n"
+        "team = RoundRobinGroupChat([bot])\n",
+        encoding="utf-8",
+    )
+
+    report = IntelligenceService().analyze_project("proj_b22_multi", tmp_path)
+    agents = {m.name: m for m in report.agents}
+    assert set(agents.keys()) == {"LangGraph Orchestrator", "CrewAI", "AutoGen"}
+    for match in agents.values():
+        assert match.status == EvidenceStatus.SOURCE_CONFIRMED
+        assert all(":None" not in ev.source for ev in match.evidence)
+    assert not any(f.id == "proj_b22_multi:intel:no_agent" for f in report.findings)
+
+
+def test_crewai_and_autogen_full_serialized_snippet_and_secret_non_leakage() -> None:
+    role_sentinel = "CONFIDENTIAL_ROLE_ALPHA_111"
+    goal_sentinel = "CONFIDENTIAL_GOAL_BETA_222"
+    backstory_sentinel = "CONFIDENTIAL_BACKSTORY_GAMMA_333"
+    desc_sentinel = "CONFIDENTIAL_DESC_DELTA_444"
+    expected_sentinel = "CONFIDENTIAL_EXPECTED_EPSILON_555"
+    stop_sentinel = "CONFIDENTIAL_STOP_PHRASE_ZETA_666"
+    proj_fixture = "sk-proj-TESTPROJ_1234-567890ABCDEF"
+    groq_fixture = "gsk_TESTGROQVAL1234567890ABCDEF"
+    config_fixture = "samplevalue98765"
+
+    files = [
+        _src_file(
+            "crew_single_and_multi.py",
+            "from crewai import Agent, Crew, Process, Task\n"
+            f"a1 = Agent(role='{role_sentinel}', goal='{goal_sentinel}', backstory='{backstory_sentinel}', api_key='{proj_fixture}')\n"
+            "t1 = Task(\n"
+            f"    description='{desc_sentinel}',\n"
+            f"    expected_output='{expected_sentinel}',\n"
+            f"    config='password={config_fixture}',\n"
+            ")\n"
+            f"c1 = Crew(agents=[a1], tasks=[t1], process=Process.sequential)  # {groq_fixture}\n",
+        ),
+        _src_file(
+            "autogen_sensitive.py",
+            "from autogen_agentchat.agents import AssistantAgent\n"
+            "from autogen_agentchat.conditions import TextMentionTermination\n"
+            "from autogen_agentchat.teams import RoundRobinGroupChat\n"
+            f"bot = AssistantAgent('bot', system_message='{goal_sentinel}', api_key='{groq_fixture}')\n"
+            f"term = TextMentionTermination('{stop_sentinel}')\n"
+            f"team = RoundRobinGroupChat([bot], termination_condition=term)  # password={config_fixture}\n",
+        ),
+    ]
+
+    matches = {m.name: m for m in detect_agents(files, [])}
+    assert set(matches.keys()) == {"CrewAI", "AutoGen"}
+    forbidden = (
+        role_sentinel,
+        goal_sentinel,
+        backstory_sentinel,
+        desc_sentinel,
+        expected_sentinel,
+        stop_sentinel,
+        proj_fixture,
+        groq_fixture,
+        config_fixture,
+    )
+    for match in matches.values():
+        assert match.status == EvidenceStatus.SOURCE_CONFIRMED
+        assert all(ev.snippet is None for ev in match.evidence)
+        assert all(ev.file_path is not None and ev.line_start is not None for ev in match.evidence)
+        serialized = json.dumps(match.model_dump(mode="json"))
+        for sentinel in forbidden:
+            assert sentinel not in serialized
+
+
+def test_autogen_termination_composition_operators_invalidation_and_multi_team() -> None:
+    files = [
+        _src_file(
+            "term_inline.py",
+            "from autogen_agentchat.agents import AssistantAgent\n"
+            "from autogen_agentchat.conditions import MaxMessageTermination, TextMentionTermination\n"
+            "from autogen_agentchat.teams import RoundRobinGroupChat\n"
+            "a = AssistantAgent('a', model_client=None)\n"
+            "t = RoundRobinGroupChat(\n"
+            "    [a],\n"
+            "    termination_condition=TextMentionTermination('STOP') | MaxMessageTermination(5),\n"
+            ")\n",
+        ),
+        _src_file(
+            "term_var_and_amp.py",
+            "from autogen_agentchat.agents import AssistantAgent\n"
+            "from autogen_agentchat.conditions import (\n"
+            "    MaxMessageTermination,\n"
+            "    StopMessageTermination,\n"
+            "    TextMentionTermination,\n"
+            "    TokenUsageTermination,\n"
+            ")\n"
+            "from autogen_agentchat.teams import RoundRobinGroupChat, SelectorGroupChat\n"
+            "a = AssistantAgent('a', model_client=None)\n"
+            "term_or = TextMentionTermination('STOP') | MaxMessageTermination(10)\n"
+            "team_or = RoundRobinGroupChat([a], termination_condition=term_or)\n"
+            "term_and = TokenUsageTermination(100) & StopMessageTermination()\n"
+            "team_and = SelectorGroupChat([a], model_client=None, termination_condition=term_and)\n"
+            "del term_or\n"
+            "team_after_del = RoundRobinGroupChat([a], termination_condition=term_or)\n"
+            "term_and = object()\n"
+            "team_after_rebind = RoundRobinGroupChat([a], termination_condition=term_and)\n",
+        ),
+        _src_file(
+            "term_non_autogen.py",
+            "from autogen_agentchat.agents import AssistantAgent\n"
+            "from autogen_agentchat.teams import RoundRobinGroupChat\n"
+            "a = AssistantAgent('a', model_client=None)\n"
+            "flags = {'x': 1} | {'y': 2}\n"
+            "team_plain = RoundRobinGroupChat([a], termination_condition=flags)\n",
+        ),
+        _src_file(
+            "term_branch_ambig.py",
+            "from autogen_agentchat.agents import AssistantAgent\n"
+            "from autogen_agentchat.conditions import MaxMessageTermination, TextMentionTermination\n"
+            "from autogen_agentchat.teams import RoundRobinGroupChat\n"
+            "def build(flag: bool):\n"
+            "    a = AssistantAgent('a', model_client=None)\n"
+            "    if flag:\n"
+            "        term = TextMentionTermination('S') | MaxMessageTermination(3)\n"
+            "    else:\n"
+            "        term = MaxMessageTermination(9)\n"
+            "    return RoundRobinGroupChat([a], termination_condition=term)\n",
+        ),
+    ]
+
+    # Inline check individually.
+    inline_det = detect_agents([files[0]], [])[0].evidence[0].details
+    assert inline_det["teams"][0]["termination_types"] == [
+        "MaxMessageTermination",
+        "TextMentionTermination",
+    ]
+
+    # Variable-held |, &, deletion, reassignment, and multi-team isolation.
+    var_det = detect_agents([files[1]], [])[0].evidence[0].details
+    assert var_det["teams"][0]["termination_types"] == [
+        "MaxMessageTermination",
+        "TextMentionTermination",
+    ]
+    assert var_det["teams"][1]["termination_types"] == [
+        "StopMessageTermination",
+        "TokenUsageTermination",
+    ]
+    assert var_det["teams"][2]["termination_types"] == []
+    assert var_det["teams"][3]["termination_types"] == []
+    assert var_det["termination_types"] == [
+        "MaxMessageTermination",
+        "StopMessageTermination",
+        "TextMentionTermination",
+        "TokenUsageTermination",
+    ]
+
+    # Non-AutoGen `|` creates no termination metadata.
+    non_ag_det = detect_agents([files[2]], [])[0].evidence[0].details
+    assert non_ag_det["teams"][0]["termination_types"] == []
+    assert non_ag_det["termination_types"] == []
+
+    # Conflicting branch bindings do not guess a termination composition.
+    branch_det = detect_agents([files[3]], [])[0].evidence[0].details
+    assert branch_det["teams"][0]["termination_types"] == []

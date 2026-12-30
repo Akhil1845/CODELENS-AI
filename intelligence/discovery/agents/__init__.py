@@ -1,5 +1,15 @@
-"""Agent discovery package."""
+"""Agent and MCP discovery package."""
 
-from intelligence.discovery.agents.detector import detect_agents
+from intelligence.discovery.agents.detector import (
+    AgentDetectionDiagnostics,
+    AgentDetectionResult,
+    detect_agents,
+    detect_agents_with_diagnostics,
+)
 
-__all__ = ["detect_agents"]
+__all__ = [
+    "AgentDetectionDiagnostics",
+    "AgentDetectionResult",
+    "detect_agents",
+    "detect_agents_with_diagnostics",
+]
