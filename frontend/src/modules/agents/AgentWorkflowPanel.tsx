@@ -64,6 +64,18 @@ export function AgentWorkflowPanel({ projectId }: { projectId: string }) {
       endpoint_or_command: string;
       requires_approval: boolean;
       approved: boolean;
+      last_health_status?: string | null;
+    }>
+  >([]);
+  const [evaluations, setEvaluations] = useState<
+    Array<{
+      id: string;
+      dataset_name: string;
+      model_name: string;
+      total_cases: number;
+      passed_cases: number;
+      accuracy_score: number;
+      avg_latency_ms: number;
     }>
   >([]);
   const [mcpName, setMcpName] = useState("");
@@ -72,12 +84,14 @@ export function AgentWorkflowPanel({ projectId }: { projectId: string }) {
   async function loadObservabilityAndMcp() {
     setError(null);
     try {
-      const [obs, servers] = await Promise.all([
+      const [obs, servers, evals] = await Promise.all([
         codelensApi.getAgentObservability(projectId),
         codelensApi.listMcpServers(),
+        codelensApi.listProjectEvaluations(projectId),
       ]);
       setObsExecutions(obs.executions);
       setMcpServers(servers);
+      setEvaluations(evals);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -307,11 +321,64 @@ export function AgentWorkflowPanel({ projectId }: { projectId: string }) {
               </button>
             </div>
             {mcpServers.map((s) => (
-              <div key={s.id} className="flex justify-between font-mono text-on-surface-muted">
-                <span>{s.name} ({s.transport})</span>
-                <span>{s.requires_approval ? "approval-gated" : "open"}</span>
+              <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 font-mono text-on-surface-muted border-t border-border pt-1">
+                <span>
+                  {s.name} ({s.transport}) · {s.approved ? "approved" : "pending"}
+                  {s.last_health_status ? ` · ${s.last_health_status}` : ""}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void codelensApi.checkMcpServerHealth(s.id).then(loadObservabilityAndMcp)}
+                    className="px-1.5 py-0.5 rounded border border-border bg-surface text-on-surface hover:bg-surface-elevated"
+                  >
+                    Health
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void codelensApi.deleteMcpServer(s.id).then(loadObservabilityAndMcp)}
+                    className="px-1.5 py-0.5 rounded border border-border text-status-error-text hover:underline"
+                  >
+                    Remove
+                  </button>
+                </div>
               </div>
             ))}
+          </div>
+          <div className="lg:col-span-2 rounded border border-border bg-canvas p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-on-surface">
+                AI Quality Evaluations ({evaluations.length})
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  void codelensApi
+                    .runProjectEvaluation(projectId, {
+                      dataset_name: "core_smoke",
+                      model_name: "deterministic-analyzer",
+                    })
+                    .then(loadObservabilityAndMcp)
+                }
+                className="h-7 px-2.5 rounded bg-accent text-on-accent"
+              >
+                Run Benchmark
+              </button>
+            </div>
+            {evaluations.length === 0 ? (
+              <p className="text-on-surface-muted">No evaluation runs recorded yet.</p>
+            ) : (
+              <ul className="space-y-1 font-mono">
+                {evaluations.slice(0, 5).map((ev) => (
+                  <li key={ev.id} className="flex justify-between text-on-surface">
+                    <span>{ev.dataset_name} ({ev.model_name})</span>
+                    <span>
+                      {ev.passed_cases}/{ev.total_cases} ({Math.round(ev.accuracy_score * 100)}%) · {ev.avg_latency_ms}ms
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
       )}

@@ -89,9 +89,22 @@ def get_architecture_graph(
     for e in edges:
         mermaid_lines.append(f'  {e["from"]} -->|"{e["label"]} ({e["status"]})"| {e["to"]}')
 
+    diagrams: dict[str, str] = {"system": "\n".join(mermaid_lines)}
+    try:
+        from intelligence.architecture.mermaid import generate_architecture_diagrams
+
+        extra = generate_architecture_diagrams(report)
+        if isinstance(extra, dict):
+            for k, v in extra.items():
+                if isinstance(v, str) and v.strip():
+                    diagrams[k] = v
+    except Exception as exc:
+        diagrams.setdefault("system_note", f"Fallback diagram active ({type(exc).__name__})")
+
     return {
         "project_id": project.id,
-        "mermaid": "\n".join(mermaid_lines),
+        "mermaid": diagrams["system"],
+        "diagrams": diagrams,
         "nodes": nodes,
         "edges": edges,
         "evidence_note": "Confirmed nodes/edges are derived from parsed source files and manifests; dependency presence alone does not claim runtime activation.",

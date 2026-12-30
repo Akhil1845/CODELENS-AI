@@ -422,6 +422,7 @@ export const codelensApi = {
     const { data } = await apiClient.post<{
       project_id: string;
       mermaid: string;
+      diagrams?: Record<string, string>;
       nodes: Array<{ id: string; label: string; kind: string; evidence: string }>;
       edges: Array<{ from: string; to: string; label: string; status: string }>;
       evidence_note: string;
@@ -439,12 +440,57 @@ export const codelensApi = {
     return data;
   },
 
+  getOllamaHardware: async () => {
+    const { data } = await apiClient.get<{
+      os: string;
+      cpu_cores: number;
+      ram_gb: number | null;
+      gpu_name: string | null;
+      vram_mb: number | null;
+      recommended_max_params: string;
+    }>("/knowledge/ollama/hardware");
+    return data;
+  },
+
+  pullOllamaModel: async (model: string) => {
+    const { data } = await apiClient.post<{
+      pulled: boolean;
+      model: string;
+      status: string;
+    }>("/knowledge/ollama/pull", { model });
+    return data;
+  },
+
   inspectProjectMemory: async (projectId: string) => {
     const { data } = await apiClient.get<{
       project_id: string;
       entries: Array<Record<string, unknown>>;
+      persisted_entries?: Array<{
+        id: string;
+        memory_type: string;
+        title: string;
+        content: string;
+      }>;
       count: number;
     }>(`/knowledge/memory/${encodeURIComponent(projectId)}`);
+    return data;
+  },
+
+  createProjectMemory: async (
+    projectId: string,
+    payload: { memory_type: string; title: string; content: string },
+  ) => {
+    const { data } = await apiClient.post(
+      `/knowledge/memory/${encodeURIComponent(projectId)}`,
+      payload,
+    );
+    return data;
+  },
+
+  deleteProjectMemoryItem: async (projectId: string, memoryId: string) => {
+    const { data } = await apiClient.delete(
+      `/knowledge/memory/${encodeURIComponent(projectId)}/${encodeURIComponent(memoryId)}`,
+    );
     return data;
   },
 
@@ -467,6 +513,8 @@ export const codelensApi = {
         created_at: string | null;
       }>;
       total: number;
+      total_tokens?: number;
+      evaluation_runs?: number;
     }>(`/agents/observability/${encodeURIComponent(projectId)}`);
     return data;
   },
@@ -480,6 +528,7 @@ export const codelensApi = {
         endpoint_or_command: string;
         requires_approval: boolean;
         approved: boolean;
+        last_health_status?: string | null;
       }>
     >("/agents/mcp/servers");
     return data;
@@ -492,6 +541,75 @@ export const codelensApi = {
     requires_approval?: boolean;
   }) => {
     const { data } = await apiClient.post("/agents/mcp/servers", payload);
+    return data;
+  },
+
+  approveMcpServer: async (serverId: string) => {
+    const { data } = await apiClient.post(`/agents/mcp/servers/${encodeURIComponent(serverId)}/approve`);
+    return data;
+  },
+
+  checkMcpServerHealth: async (serverId: string) => {
+    const { data } = await apiClient.post(`/agents/mcp/servers/${encodeURIComponent(serverId)}/health`);
+    return data;
+  },
+
+  deleteMcpServer: async (serverId: string) => {
+    const { data } = await apiClient.delete(`/agents/mcp/servers/${encodeURIComponent(serverId)}`);
+    return data;
+  },
+
+  listProjectEvaluations: async (projectId: string) => {
+    const { data } = await apiClient.get<
+      Array<{
+        id: string;
+        dataset_name: string;
+        model_name: string;
+        total_cases: number;
+        passed_cases: number;
+        accuracy_score: number;
+        avg_latency_ms: number;
+        created_at: string | null;
+      }>
+    >(`/agents/evaluations/${encodeURIComponent(projectId)}`);
+    return data;
+  },
+
+  runProjectEvaluation: async (
+    projectId: string,
+    payload: { dataset_name: string; model_name: string },
+  ) => {
+    const { data } = await apiClient.post(
+      `/agents/evaluations/${encodeURIComponent(projectId)}`,
+      payload,
+    );
+    return data;
+  },
+
+  getSiemConfig: async () => {
+    const { data } = await apiClient.get<{
+      configured: boolean;
+      provider?: string;
+      endpoint_url?: string;
+      masked_token?: string | null;
+      enabled?: boolean;
+      last_delivery_status?: string | null;
+    }>("/audit/siem/config");
+    return data;
+  },
+
+  upsertSiemConfig: async (payload: {
+    provider: string;
+    endpoint_url: string;
+    bearer_token?: string;
+    enabled: boolean;
+  }) => {
+    const { data } = await apiClient.put("/audit/siem/config", payload);
+    return data;
+  },
+
+  testSiemDelivery: async () => {
+    const { data } = await apiClient.post<{ delivered: boolean; status: string }>("/audit/siem/test");
     return data;
   },
 };
