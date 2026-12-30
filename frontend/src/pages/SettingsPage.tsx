@@ -46,6 +46,14 @@ export function SettingsPage() {
   const [siemToken, setSiemToken] = useState('');
   const [siemEnabled, setSiemEnabled] = useState(true);
   const [siemStatus, setSiemStatus] = useState<string | null>(null);
+  const [webhooks, setWebhooks] = useState<
+    Array<{ id: string; name: string; target_url: string; masked_secret: string }>
+  >([]);
+  const [whName, setWhName] = useState('');
+  const [whUrl, setWhUrl] = useState('');
+  const [planTier, setPlanTier] = useState<'free' | 'pro' | 'enterprise'>('free');
+  const [revShare, setRevShare] = useState<number>(70);
+  const [soc2Summary, setSoc2Summary] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user) {
@@ -57,6 +65,16 @@ export function SettingsPage() {
     void fetchMyQuotas().then(setQuotas).catch(() => setQuotas([]));
     void fetchAuditLogs().then(setAuditLogs).catch(() => setAuditLogs([]));
     void fetchFeatureFlags().then(setFlags).catch(() => setFlags([]));
+    void codelensApi.listWebhooks().then(setWebhooks).catch(() => setWebhooks([]));
+    void codelensApi
+      .getSubscription()
+      .then((sub) => {
+        if (sub.plan_tier === 'pro' || sub.plan_tier === 'enterprise' || sub.plan_tier === 'free') {
+          setPlanTier(sub.plan_tier);
+        }
+        setRevShare(sub.marketplace_rev_share_pct);
+      })
+      .catch(() => undefined);
     if (user.role === 'admin') {
       void codelensApi
         .getSiemConfig()
@@ -424,6 +442,114 @@ export function SettingsPage() {
               </form>
             </section>
           )}
+
+          {/* Billing & Marketplace Revenue Share */}
+          <section className="flex flex-col gap-sm">
+            <div className="flex flex-wrap items-center justify-between gap-sm">
+              <h2 className="font-title text-title-md text-on-surface">
+                Billing &amp; Marketplace Revenue Share
+              </h2>
+              <span className="font-mono text-mono-sm text-on-surface-muted">
+                Plan: {planTier.toUpperCase()} · Author Split: {revShare}% / {100 - revShare}%
+              </span>
+            </div>
+            <div className="border border-border rounded bg-surface p-md flex flex-wrap items-center gap-sm">
+              <select
+                value={planTier}
+                onChange={(e) => {
+                  const next = e.target.value as 'free' | 'pro' | 'enterprise';
+                  setPlanTier(next);
+                  void codelensApi.updateSubscription({ plan_tier: next });
+                }}
+                className="h-8 px-xs rounded bg-canvas border border-border font-body text-body-sm text-on-surface"
+              >
+                <option value="free">Free ($0/mo)</option>
+                <option value="pro">Pro ($49/mo)</option>
+                <option value="enterprise">Enterprise ($299/mo)</option>
+              </select>
+              {user.role === 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void codelensApi
+                      .getSoc2Evidence()
+                      .then((ev) => setSoc2Summary(JSON.stringify(ev.criteria)))
+                      .catch(() => setSoc2Summary('SOC2 evidence unavailable'));
+                  }}
+                  className="h-8 px-sm rounded border border-border-strong bg-canvas text-on-surface font-label text-label-sm"
+                >
+                  Collect SOC2 Evidence
+                </button>
+              )}
+            </div>
+            {soc2Summary && (
+              <pre className="p-sm rounded border border-border bg-code font-mono text-mono-sm text-on-surface overflow-x-auto">
+                {soc2Summary}
+              </pre>
+            )}
+          </section>
+
+          {/* Developer Webhooks */}
+          <section className="flex flex-col gap-sm">
+            <h2 className="font-title text-title-md text-on-surface">Developer Webhooks</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!whName.trim() || !whUrl.trim()) return;
+                void codelensApi
+                  .createWebhook({ name: whName.trim(), target_url: whUrl.trim() })
+                  .then(() => {
+                    setWhName('');
+                    setWhUrl('');
+                    return codelensApi.listWebhooks().then(setWebhooks);
+                  });
+              }}
+              className="border border-border rounded bg-surface p-md flex flex-wrap items-center gap-sm"
+            >
+              <input
+                type="text"
+                placeholder="Webhook name"
+                value={whName}
+                onChange={(e) => setWhName(e.target.value)}
+                className="h-8 px-sm rounded bg-canvas border border-border font-body text-body-sm text-on-surface w-44"
+              />
+              <input
+                type="url"
+                placeholder="https://example.com/webhooks/codelens"
+                value={whUrl}
+                onChange={(e) => setWhUrl(e.target.value)}
+                className="h-8 px-sm rounded bg-canvas border border-border font-mono text-mono-sm text-on-surface flex-1 min-w-[220px]"
+              />
+              <button
+                type="submit"
+                className="h-8 px-sm rounded bg-accent text-on-accent font-label text-label-sm"
+              >
+                Add Webhook
+              </button>
+            </form>
+            {webhooks.length > 0 && (
+              <div className="border border-border rounded bg-surface p-sm space-y-1 text-xs font-mono">
+                {webhooks.map((w) => (
+                  <div key={w.id} className="flex items-center justify-between gap-2">
+                    <span className="truncate text-on-surface">
+                      {w.name} → {w.target_url} ({w.masked_secret})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void codelensApi
+                          .deleteWebhook(w.id)
+                          .then(() => codelensApi.listWebhooks().then(setWebhooks))
+                      }
+                      className="text-status-error-text hover:underline"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
 
           {/* Feature Flags */}
           <section className="flex flex-col gap-sm">

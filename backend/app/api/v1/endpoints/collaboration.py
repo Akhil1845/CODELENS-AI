@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -15,6 +16,7 @@ from backend.app.models.entities import ReviewComment, User
 
 router = APIRouter(prefix="/projects/{project_id}/comments", tags=["Collaboration"])
 _audit = AuditService()
+_COLLAB_ROOMS: dict[str, list[WebSocket]] = {}
 
 
 class CommentCreateRequest(BaseModel):
@@ -113,3 +115,21 @@ def resolve_comment(
     db.commit()
     db.refresh(comment)
     return _serialize(comment)
+
+
+@router.websocket("/ws")
+async def collaboration_websocket(websocket: WebSocket, project_id: str) -> None:
+    """Real-time collaborative presence & edit-event broadcast room per project."""
+    await websocket.accept()
+    room = _COLLAB_ROOMS.setdefault(project_id, [])
+    room.append(websocket)
+    try:
+        while True:
+            raw: dict[str, Any] = await websocket.receive_json()
+            event = {"project_id": project_id, "type": raw.get("type", "cursor"), "payload": raw}
+            for peer in list(room):
+                if peer is not websocket:
+                    await peer.send_json(event)
+    except WebSocketDisconnect:
+        if websocket in room:
+            room.remove(websocket)

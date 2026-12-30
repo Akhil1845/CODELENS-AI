@@ -7,6 +7,7 @@ from backend.app.api.v1.endpoints import (
     approvals,
     audit,
     auth,
+    billing,
     chat,
     code,
     collaboration,
@@ -31,6 +32,7 @@ from backend.app.api.v1.endpoints import (
     testing,
     users,
     vault,
+    webhooks,
 )
 
 api_v1_router = APIRouter()
@@ -62,3 +64,5 @@ api_v1_router.include_router(releases.router)
 api_v1_router.include_router(collaboration.router)
 api_v1_router.include_router(plugins.router)
 api_v1_router.include_router(sso.router)
+api_v1_router.include_router(webhooks.router)
+api_v1_router.include_router(billing.router)

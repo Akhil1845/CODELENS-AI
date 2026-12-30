@@ -627,6 +627,55 @@ export const codelensApi = {
     const { data } = await apiClient.post<{ delivered: boolean; status: string }>("/audit/siem/test");
     return data;
   },
+
+  listWebhooks: async () => {
+    const { data } = await apiClient.get<
+      Array<{ id: string; name: string; target_url: string; masked_secret: string; enabled: boolean }>
+    >("/webhooks");
+    return data;
+  },
+
+  createWebhook: async (payload: { name: string; target_url: string; events?: string[] }) => {
+    const { data } = await apiClient.post("/webhooks", payload);
+    return data;
+  },
+
+  deleteWebhook: async (webhookId: string) => {
+    const { data } = await apiClient.delete(`/webhooks/${encodeURIComponent(webhookId)}`);
+    return data;
+  },
+
+  getSubscription: async () => {
+    const { data } = await apiClient.get<{
+      plan_tier: string;
+      status: string;
+      monthly_quota_usd: number;
+      marketplace_rev_share_pct: number;
+    }>("/billing/subscription");
+    return data;
+  },
+
+  updateSubscription: async (payload: { plan_tier: "free" | "pro" | "enterprise" }) => {
+    const { data } = await apiClient.put("/billing/subscription", payload);
+    return data;
+  },
+
+  getMarketplaceRevenue: async () => {
+    const { data } = await apiClient.get<{
+      author_share_pct: number;
+      platform_share_pct: number;
+      approved_plugins_count: number;
+    }>("/billing/marketplace/revenue");
+    return data;
+  },
+
+  getSoc2Evidence: async () => {
+    const { data } = await apiClient.get<{
+      generated_at: string;
+      criteria: Record<string, Record<string, unknown>>;
+    }>("/audit/soc2/evidence");
+    return data;
+  },
 };
 
 export interface SseMessage {
