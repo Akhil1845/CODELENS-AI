@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,8 @@ from knowledge_engine.vector_store.chroma_store import (
 )
 from shared.schemas import IndexingSummary, RetrievalResponse
 
+logger = logging.getLogger(__name__)
+
 
 class KnowledgeService:
     """Facade implementing KnowledgeServiceProtocol over RagPipeline."""
@@ -27,6 +30,7 @@ class KnowledgeService:
         embedder: EmbeddingProvider | None = None,
         vector_store: VectorStoreAdapter | None = None,
         manifest_dir: Path | str | None = None,
+        memory_dir: Path | str | None = None,
     ) -> None:
         settings = get_settings()
         self.embedder = embedder or resolve_embedding_provider(
@@ -37,22 +41,30 @@ class KnowledgeService:
         if vector_store is not None:
             self.vector_store = vector_store
         else:
+            embedding_dim = getattr(self.embedder, "dimension", None)
             try:
                 self.vector_store = ChromaVectorStore(
                     persist_dir=settings.chroma_persist_dir,
                     host=settings.chroma_host,
                     port=settings.chroma_port,
+                    embedding_dimension=embedding_dim if isinstance(embedding_dim, int) else None,
                 )
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "ChromaVectorStore initialization failed (%s); falling back to InMemoryVectorStore.",
+                    exc,
+                )
                 self.vector_store = InMemoryVectorStore()
 
         manifest_store = IndexManifestStore(
             manifest_dir or (settings.chroma_persist_dir / "manifests")
         )
+        resolved_memory_dir = memory_dir or (settings.chroma_persist_dir / "memory")
         self.pipeline = RagPipeline(
             embedder=self.embedder,
             vector_store=self.vector_store,
             manifest_store=manifest_store,
+            memory_dir=resolved_memory_dir,
         )
 
     def ingest_project(self, project_id: str, project_path: Path | str) -> IndexingSummary:
@@ -72,6 +84,8 @@ class KnowledgeService:
         *,
         use_reranker: bool = True,
         file_filter: str | None = None,
+        language_filter: str | None = None,
+        kind_filter: str | None = None,
     ) -> RetrievalResponse:
         return self.pipeline.retrieve_context(
             project_id,
@@ -79,6 +93,8 @@ class KnowledgeService:
             top_k=top_k,
             use_reranker=use_reranker,
             file_filter=file_filter,
+            language_filter=language_filter,
+            kind_filter=kind_filter,
         )
 
     def delete_project_index(self, project_id: str) -> int:

@@ -5,10 +5,13 @@ import type {
   AgentRunRequest,
   AgentRunResponse,
   ChatAskResponse,
+  ChatConversation,
   CodeAnalysisReport,
   DevOpsActionProposal,
   HealthStatus,
   IntelligenceReport,
+  OllamaPullProgressEvent,
+  OllamaStatusResponse,
   Project,
   ProjectSourceType,
   SecurityScanReport,
@@ -133,6 +136,46 @@ export const codelensApi = {
     return data;
   },
 
+  listConversations: async (projectId: string): Promise<ChatConversation[]> => {
+    const { data } = await apiClient.get<ChatConversation[]>(
+      `/chat/${encodeURIComponent(projectId)}/conversations`
+    );
+    return data;
+  },
+
+  searchConversations: async (projectId: string, query: string): Promise<ChatConversation[]> => {
+    const { data } = await apiClient.get<ChatConversation[]>(
+      `/chat/${encodeURIComponent(projectId)}/conversations/search`,
+      { params: { q: query } }
+    );
+    return data;
+  },
+
+  getConversation: async (
+    projectId: string,
+    conversationId: string
+  ): Promise<ChatConversation> => {
+    const { data } = await apiClient.get<ChatConversation>(
+      `/chat/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}`
+    );
+    return data;
+  },
+
+  exportConversation: async (
+    projectId: string,
+    conversationId: string,
+    format: "markdown" | "json" = "markdown"
+  ): Promise<string> => {
+    const { data } = await apiClient.get<string | Record<string, unknown>>(
+      `/chat/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/export`,
+      {
+        params: { format },
+        responseType: format === "json" ? "json" : "text",
+      }
+    );
+    return typeof data === "string" ? data : JSON.stringify(data, null, 2);
+  },
+
   analyzeCode: async (projectId: string): Promise<CodeAnalysisReport> => {
     const { data } = await apiClient.post<CodeAnalysisReport>("/code/analyze", {
       project_id: projectId,
@@ -228,6 +271,57 @@ export const codelensApi = {
   listModelProviders: async (): Promise<Record<string, unknown>> => {
     const { data } = await apiClient.get<Record<string, unknown>>("/agents/models");
     return data;
+  },
+
+  getOllamaStatus: async (): Promise<OllamaStatusResponse> => {
+    const { data } = await apiClient.get<OllamaStatusResponse>("/agents/models/ollama/status");
+    return data;
+  },
+
+  pullOllamaModelStream: async (
+    model: string,
+    onEvent: (event: OllamaPullProgressEvent) => void,
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const token = localStorage.getItem("codelens_token");
+    const response = await fetch(`${baseURL}/agents/models/ollama/pull`, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ model }),
+      signal,
+    });
+
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(text || `Failed to start Ollama pull (HTTP ${response.status}).`);
+    }
+    if (!response.body) {
+      throw new Error("Streaming response body is unavailable.");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        onEvent(JSON.parse(trimmed) as OllamaPullProgressEvent);
+      }
+    }
+    if (buffer.trim()) {
+      onEvent(JSON.parse(buffer.trim()) as OllamaPullProgressEvent);
+    }
   },
 
   runAgents: async (payload: AgentRunRequest): Promise<AgentRunResponse> => {

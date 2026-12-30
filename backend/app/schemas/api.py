@@ -186,6 +186,14 @@ class ChatAskRequest(BaseModel):
     provider: str | None = None
     model: str | None = None
 
+    @field_validator("question")
+    @classmethod
+    def _validate_question(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Question must not be empty or whitespace.")
+        return cleaned
+
 
 class ChatAskResponse(BaseModel):
     conversation_id: str
@@ -244,6 +252,18 @@ class DetailedCodeAnalysisReport(CodeAnalysisReport):
     dead_code: list[dict[str, Any]] = Field(default_factory=list)
     maintainability_score: float = 0.0
     file_metrics: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class OllamaPullRequest(BaseModel):
+    model: str = Field(min_length=1, max_length=128)
+
+    @field_validator("model")
+    @classmethod
+    def _validate_model_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or any(ch.isspace() for ch in cleaned):
+            raise ValueError("Model name must be a non-empty identifier without whitespace.")
+        return cleaned
 
 
 class CodeExecuteRequest(BaseModel):

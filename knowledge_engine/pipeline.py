@@ -27,6 +27,7 @@ class RagPipeline:
         embedder: EmbeddingProvider,
         vector_store: VectorStoreAdapter,
         manifest_store: IndexManifestStore | None = None,
+        memory_dir: Path | str | None = None,
     ) -> None:
         self.embedder = embedder
         self.vector_store = vector_store
@@ -38,7 +39,7 @@ class RagPipeline:
         )
         self.retriever = HybridRetriever(embedder=self.embedder, vector_store=self.vector_store)
         self.reranker = HybridReranker()
-        self.memory = ProjectMemoryStore()
+        self.memory = ProjectMemoryStore(memory_dir=memory_dir)
         self._project_paths: dict[str, Path] = {}
 
     def ingest_project(
@@ -68,13 +69,28 @@ class RagPipeline:
         *,
         use_reranker: bool = True,
         file_filter: str | None = None,
+        language_filter: str | None = None,
+        kind_filter: str | None = None,
     ) -> RetrievalResponse:
         pid = validate_project_id(project_id)
+        if not query or not query.strip():
+            return RetrievalResponse(
+                project_id=pid,
+                query=query,
+                chunks=[],
+                citations=[],
+                context_text="",
+                retrieval_mode="hybrid_reranked" if use_reranker else "hybrid",
+                status=EvidenceStatus.NOT_DETECTED,
+                warnings=["Empty query provided; returning no results."],
+            )
         raw_hits = self.retriever.retrieve(
             pid,
             query,
             top_k=max(top_k * 2, top_k),
             file_filter=file_filter,
+            language_filter=language_filter,
+            kind_filter=kind_filter,
         )
         chunks = (
             self.reranker.rerank(query, raw_hits, top_k=top_k)

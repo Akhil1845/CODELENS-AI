@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -10,6 +11,33 @@ from pathlib import Path
 
 from knowledge_engine.ingestion.file_loader import LoadedFile, detect_file_kind_and_language
 from shared.utilities import redact_secrets
+
+logger = logging.getLogger(__name__)
+
+
+def _extract_pdf_text(file_path: Path) -> str:
+    from pypdf import PdfReader
+
+    reader = PdfReader(str(file_path))
+    pages: list[str] = []
+    for idx, page in enumerate(reader.pages, start=1):
+        text = (page.extract_text() or "").strip()
+        if text:
+            pages.append(f"[Page {idx}]\n{text}")
+    return "\n\n".join(pages)
+
+
+def _extract_docx_text(file_path: Path) -> str:
+    from docx import Document
+
+    doc = Document(str(file_path))
+    parts: list[str] = [p.text.strip() for p in doc.paragraphs if p.text and p.text.strip()]
+    for table in doc.tables:
+        for row in table.rows:
+            cells = [cell.text.strip() for cell in row.cells if cell.text and cell.text.strip()]
+            if cells:
+                parts.append(" | ".join(cells))
+    return "\n".join(parts)
 
 
 def extract_docx_text(file_path: Path) -> str:
@@ -20,10 +48,8 @@ def extract_docx_text(file_path: Path) -> str:
         document = docx.Document(str(file_path))
         paragraphs = [p.text.strip() for p in document.paragraphs if p.text and p.text.strip()]
         return "\n".join(f"[Section {i}] {p}" for i, p in enumerate(paragraphs, start=1))
-    except ImportError:
-        pass
-    except Exception:
-        return ""
+    except Exception as exc:
+        logger.debug("Falling back to stdlib parser for %s (%s)", file_path.name, type(exc).__name__)
 
     try:
         with zipfile.ZipFile(file_path, "r") as zf:
@@ -58,10 +84,8 @@ def extract_pdf_text(file_path: Path) -> str:
             if text:
                 pages.append(f"[Page {idx}]\n{text}")
         return "\n\n".join(pages)
-    except ImportError:
-        pass
-    except Exception:
-        return ""
+    except Exception as exc:
+        logger.debug("Falling back to stdlib parser for %s (%s)", file_path.name, type(exc).__name__)
 
     try:
         raw = file_path.read_bytes()
@@ -105,15 +129,16 @@ def load_document_file(root: Path, file_path: Path) -> LoadedFile | None:
     ):
         return None
 
-    lang = detected[1]
-    if lang == "pdf":
+    language = detected[1]
+    if language == "pdf":
         raw = extract_pdf_text(file_path)
-    elif lang == "docx":
+    elif language == "docx":
         raw = extract_docx_text(file_path)
     else:
         raw = file_path.read_text(encoding="utf-8", errors="replace")
 
     if not raw.strip():
+        logger.info("Skipping empty extracted document '%s'.", file_path.name)
         return None
 
     redacted = redact_secrets(raw)
@@ -121,7 +146,7 @@ def load_document_file(root: Path, file_path: Path) -> LoadedFile | None:
         relative_path=file_path.relative_to(root).as_posix(),
         absolute_path=file_path,
         extension=file_path.suffix.lower(),
-        language=lang,
+        language=language,
         kind=detected[0],
         content=redacted,
         size_bytes=file_path.stat().st_size,

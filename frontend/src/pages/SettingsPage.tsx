@@ -22,6 +22,7 @@ import {
   t,
   type SupportedLocale,
 } from '@/stitch/i18n';
+import { OllamaModelManager } from '@/modules/settings/OllamaModelManager';
 
 export function SettingsPage() {
   const {
@@ -185,6 +186,9 @@ export function SettingsPage() {
           {API_BASE_URL}
         </div>
       </section>
+
+      {/* Ollama Model Manager */}
+      <OllamaModelManager />
 
       {/* Service Health */}
       <section id="settings-health" className="flex flex-col gap-sm">
