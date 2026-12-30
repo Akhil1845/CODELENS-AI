@@ -26,6 +26,8 @@ export function AgentsPage() {
   const [newAgentName, setNewAgentName] = useState('');
   const [newAgentDesc, setNewAgentDesc] = useState('');
   const [newAgentCaps, setNewAgentCaps] = useState('');
+  const [selectedTools, setSelectedTools] = useState<string[]>(['read_file', 'code_analyzer']);
+  const [workflowOrder, setWorkflowOrder] = useState('understand -> analyze -> propose_diff');
   const [addingAgent, setAddingAgent] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -244,7 +246,14 @@ export function AgentsPage() {
             }}
             className="border border-border rounded bg-surface p-md flex flex-col gap-sm"
           >
-            <div className="font-title text-title-sm text-on-surface">Register Custom Agent</div>
+            <div className="flex items-center justify-between">
+              <div className="font-title text-title-sm text-on-surface">
+                Visual Custom Agent &amp; Tool-Binding Builder
+              </div>
+              <span className="font-mono text-mono-sm text-on-surface-muted">
+                Tools: {selectedTools.length} selected
+              </span>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-sm">
               <input
                 type="text"
@@ -266,10 +275,47 @@ export function AgentsPage() {
               />
               <input
                 type="text"
-                placeholder="Capabilities (comma-separated, optional)"
+                placeholder="Extra capabilities (comma-separated)"
                 value={newAgentCaps}
                 onChange={(e) => setNewAgentCaps(e.target.value)}
                 className="h-8 px-sm rounded bg-surface border border-border font-body text-body-sm text-on-surface"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-sm text-xs">
+              <span className="text-on-surface-muted font-medium">Attach Tools:</span>
+              {['read_file', 'code_analyzer', 'security_scan', 'rag_retrieve', 'mcp_tool'].map(
+                (toolId) => {
+                  const active = selectedTools.includes(toolId);
+                  return (
+                    <button
+                      key={toolId}
+                      type="button"
+                      onClick={() => {
+                        const next = active
+                          ? selectedTools.filter((t) => t !== toolId)
+                          : [...selectedTools, toolId];
+                        setSelectedTools(next);
+                        setNewAgentCaps(next.join(', '));
+                      }}
+                      className={`h-7 px-2.5 rounded border font-mono ${
+                        active
+                          ? 'border-accent bg-accent text-on-accent'
+                          : 'border-border bg-canvas text-on-surface'
+                      }`}
+                    >
+                      {toolId}
+                    </button>
+                  );
+                }
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-sm">
+              <span className="text-xs text-on-surface-muted font-medium">Workflow Stages:</span>
+              <input
+                type="text"
+                value={workflowOrder}
+                onChange={(e) => setWorkflowOrder(e.target.value)}
+                className="h-7 px-sm rounded bg-canvas border border-border font-mono text-mono-sm text-on-surface flex-1"
               />
             </div>
             <div className="flex justify-end">

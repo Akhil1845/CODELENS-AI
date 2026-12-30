@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { codelensApi } from '@/services/api';
 import { useApp } from '@/stitch/context/AppContext';
 import {
   API_BASE_URL,
@@ -40,6 +41,11 @@ export function SettingsPage() {
   const [flagEnv, setFlagEnv] = useState<'development' | 'staging' | 'production'>('development');
   const [locale, setLocale] = useState<SupportedLocale>(() => getStoredLocale());
   const [exporting, setExporting] = useState(false);
+  const [siemProvider, setSiemProvider] = useState<'webhook' | 'splunk' | 'datadog'>('webhook');
+  const [siemUrl, setSiemUrl] = useState('');
+  const [siemToken, setSiemToken] = useState('');
+  const [siemEnabled, setSiemEnabled] = useState(true);
+  const [siemStatus, setSiemStatus] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user) {
@@ -51,6 +57,21 @@ export function SettingsPage() {
     void fetchMyQuotas().then(setQuotas).catch(() => setQuotas([]));
     void fetchAuditLogs().then(setAuditLogs).catch(() => setAuditLogs([]));
     void fetchFeatureFlags().then(setFlags).catch(() => setFlags([]));
+    if (user.role === 'admin') {
+      void codelensApi
+        .getSiemConfig()
+        .then((cfg) => {
+          if (cfg.configured) {
+            if (cfg.provider === 'splunk' || cfg.provider === 'datadog' || cfg.provider === 'webhook') {
+              setSiemProvider(cfg.provider);
+            }
+            setSiemUrl(cfg.endpoint_url ?? '');
+            setSiemEnabled(Boolean(cfg.enabled));
+            setSiemStatus(cfg.last_delivery_status ?? 'configured');
+          }
+        })
+        .catch(() => setSiemStatus(null));
+    }
   }, [user]);
 
   useEffect(() => {
@@ -314,6 +335,95 @@ export function SettingsPage() {
               </table>
             </div>
           </section>
+
+          {/* Enterprise SIEM Log Streaming (Admin-only) */}
+          {user.role === 'admin' && (
+            <section className="flex flex-col gap-sm">
+              <div className="flex flex-wrap items-center justify-between gap-sm">
+                <h2 className="font-title text-title-md text-on-surface">
+                  Enterprise SIEM Log Streaming
+                </h2>
+                {siemStatus && (
+                  <span className="font-mono text-mono-sm text-on-surface-muted">
+                    Status: {siemStatus}
+                  </span>
+                )}
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void codelensApi
+                    .upsertSiemConfig({
+                      provider: siemProvider,
+                      endpoint_url: siemUrl.trim(),
+                      bearer_token: siemToken.trim() || undefined,
+                      enabled: siemEnabled,
+                    })
+                    .then(() => {
+                      setSiemToken('');
+                      setSiemStatus('saved');
+                    })
+                    .catch((err) =>
+                      setSiemStatus(err instanceof Error ? err.message : 'failed')
+                    );
+                }}
+                className="border border-border rounded bg-surface p-md flex flex-wrap items-center gap-sm"
+              >
+                <select
+                  value={siemProvider}
+                  onChange={(e) =>
+                    setSiemProvider(e.target.value as 'webhook' | 'splunk' | 'datadog')
+                  }
+                  className="h-8 px-xs rounded bg-canvas border border-border font-body text-body-sm text-on-surface"
+                >
+                  <option value="webhook">Webhook</option>
+                  <option value="splunk">Splunk HEC</option>
+                  <option value="datadog">Datadog Logs</option>
+                </select>
+                <input
+                  type="url"
+                  required
+                  value={siemUrl}
+                  onChange={(e) => setSiemUrl(e.target.value)}
+                  placeholder="https://http-intake.logs.datadoghq.com/api/v2/logs"
+                  className="h-8 px-sm rounded bg-canvas border border-border font-mono text-mono-sm text-on-surface flex-1 min-w-[240px]"
+                />
+                <input
+                  type="password"
+                  value={siemToken}
+                  onChange={(e) => setSiemToken(e.target.value)}
+                  placeholder="Bearer token (encrypted in Vault)"
+                  className="h-8 px-sm rounded bg-canvas border border-border font-mono text-mono-sm text-on-surface w-56"
+                />
+                <label className="flex items-center gap-1.5 text-body-sm text-on-surface">
+                  <input
+                    type="checkbox"
+                    checked={siemEnabled}
+                    onChange={(e) => setSiemEnabled(e.target.checked)}
+                  />
+                  Enabled
+                </label>
+                <button
+                  type="submit"
+                  className="h-8 px-sm rounded bg-accent text-on-accent font-label text-label-sm"
+                >
+                  Save SIEM
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void codelensApi
+                      .testSiemDelivery()
+                      .then((res) => setSiemStatus(`${res.status} (${res.delivered ? 'ok' : 'failed'})`))
+                      .catch(() => setSiemStatus('test failed'));
+                  }}
+                  className="h-8 px-sm rounded border border-border-strong bg-canvas text-on-surface font-label text-label-sm"
+                >
+                  Test Delivery
+                </button>
+              </form>
+            </section>
+          )}
 
           {/* Feature Flags */}
           <section className="flex flex-col gap-sm">
