@@ -2,9 +2,13 @@
 
 from pathlib import Path
 
+import pytest
+
 from knowledge_engine.embeddings.providers import HashingFallbackEmbeddingProvider
 from knowledge_engine.service import KnowledgeService
 from knowledge_engine.vector_store.chroma_store import ChromaVectorStore, InMemoryVectorStore
+from shared.enums import EvidenceStatus
+from shared.exceptions import ValidationError
 
 
 def _make_service(tmp_path: Path) -> KnowledgeService:
@@ -17,6 +21,7 @@ def _make_service(tmp_path: Path) -> KnowledgeService:
         embedder=embedder,
         vector_store=store,
         manifest_dir=tmp_path / "manifests",
+        memory_dir=tmp_path / "memory",
     )
 
 
@@ -69,3 +74,86 @@ def test_rag_ingest_isolation_redaction_and_incremental_reindex(tmp_path: Path) 
     # Reindex Project A
     reindexed = service.reindex_project("proj_alpha_1", proj_a)
     assert reindexed.indexed_files == 1
+
+
+def test_rag_empty_query_invalid_project_and_missing_path(tmp_path: Path) -> None:
+    service = _make_service(tmp_path)
+
+    with pytest.raises(ValidationError):
+        service.ingest_project("bad project id!", tmp_path)
+
+    with pytest.raises(ValidationError):
+        service.retrieve_context("../escape", "anything")
+
+    empty_res = service.retrieve_context("proj_alpha_1", "   ")
+    assert empty_res.chunks == []
+    assert empty_res.citations == []
+    assert empty_res.status == EvidenceStatus.NOT_DETECTED
+    assert empty_res.warnings
+
+    missing = service.ingest_project("proj_missing_1", tmp_path / "does_not_exist")
+    assert missing.indexed_files == 0
+    assert len(missing.errors) == 1
+
+
+def test_rag_metadata_filtering_persistence_and_memory(tmp_path: Path) -> None:
+    proj = tmp_path / "proj_docs"
+    proj.mkdir()
+    (proj / "GUIDE.md").write_text(
+        "# Architecture Overview\n\n"
+        "CodeLens AI uses ChromaDB for isolated project retrieval.\n",
+        encoding="utf-8",
+    )
+    (proj / "service.py").write_text(
+        "def run_chromadb_lookup() -> str:\n"
+        '    """Run isolated ChromaDB retrieval lookup."""\n'
+        '    return "ok"\n',
+        encoding="utf-8",
+    )
+    (proj / ".env").write_text("SECRET_KEY=super_secret_do_not_index\n", encoding="utf-8")
+
+    service_1 = _make_service(tmp_path)
+    summary = service_1.ingest_project("proj_persist_1", proj)
+    assert summary.indexed_files == 2
+
+    # Language and kind filtering
+    py_only = service_1.retrieve_context(
+        "proj_persist_1", "ChromaDB retrieval", top_k=5, language_filter="python"
+    )
+    assert py_only.chunks
+    assert all(ch.language == "python" for ch in py_only.chunks)
+    assert all(ch.file_path == "service.py" for ch in py_only.chunks)
+
+    doc_only = service_1.retrieve_context(
+        "proj_persist_1", "ChromaDB retrieval", top_k=5, kind_filter="document"
+    )
+    assert doc_only.chunks
+    assert all(ch.file_path == "GUIDE.md" for ch in doc_only.chunks)
+
+    # .env must never be indexed
+    env_check = service_1.retrieve_context("proj_persist_1", "super_secret_do_not_index", top_k=5)
+    assert all(".env" not in ch.file_path for ch in env_check.chunks)
+
+    # Persistence across a fresh KnowledgeService instance (vectors + memory)
+    service_2 = _make_service(tmp_path)
+    persisted_hits = service_2.retrieve_context("proj_persist_1", "run_chromadb_lookup", top_k=3)
+    assert persisted_hits.chunks
+    assert persisted_hits.citations[0].file_path == "service.py"
+    recent_mem = service_2.pipeline.memory.get_recent("proj_persist_1")
+    assert len(recent_mem) >= 4
+    assert recent_mem[-1]["query"] == "run_chromadb_lookup"
+
+    # Incremental update on file modification and deletion
+    (proj / "service.py").write_text(
+        "def run_chromadb_lookup_v2() -> str:\n"
+        '    """Updated ChromaDB lookup."""\n'
+        '    return "v2"\n',
+        encoding="utf-8",
+    )
+    (proj / "GUIDE.md").unlink()
+    inc = service_2.ingest_project("proj_persist_1", proj)
+    assert inc.indexed_files == 1
+    assert inc.deleted_chunks >= 2
+
+    deleted_res = service_2.retrieve_context("proj_persist_1", "Architecture Overview", top_k=5)
+    assert all(ch.file_path != "GUIDE.md" for ch in deleted_res.chunks)

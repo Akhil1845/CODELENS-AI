@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import re
 from abc import ABC, abstractmethod
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 
 class EmbeddingProvider(ABC):
@@ -111,7 +114,11 @@ def resolve_embedding_provider(
         try:
             provider.embed_query("healthcheck")
             return provider
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "Ollama embedding provider unavailable (%s); falling back to deterministic feature-hash embeddings.",
+                exc,
+            )
             return HashingFallbackEmbeddingProvider()
 
     if preferred == "sentence_transformers":
@@ -119,7 +126,11 @@ def resolve_embedding_provider(
         try:
             st_provider._load()
             return st_provider
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "SentenceTransformer embedding provider unavailable (%s); falling back to deterministic feature-hash embeddings.",
+                exc,
+            )
             return HashingFallbackEmbeddingProvider()
 
     return HashingFallbackEmbeddingProvider()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -11,6 +12,9 @@ from knowledge_engine.chunking.chunker import CodeChunk
 from shared.exceptions import ProjectIsolationError
 from shared.schemas import RetrievalChunk
 from shared.utilities import validate_project_id
+
+logger = logging.getLogger(__name__)
+_CHROMA_UPSERT_BATCH_SIZE = 500
 
 
 class VectorStoreAdapter(ABC):
@@ -32,6 +36,8 @@ class VectorStoreAdapter(ABC):
         query_embedding: list[float],
         top_k: int = 5,
         file_filter: str | None = None,
+        language_filter: str | None = None,
+        kind_filter: str | None = None,
     ) -> list[RetrievalChunk]:
         """Query vectors strictly restricted to project_id."""
 
@@ -86,25 +92,28 @@ class ChromaVectorStore(VectorStoreAdapter):
                 raise ProjectIsolationError(
                     f"Chunk '{ch.chunk_id}' project_id '{ch.project_id}' != '{pid}'."
                 )
-        self._collection.upsert(
-            ids=[c.chunk_id for c in chunks],
-            embeddings=embeddings,
-            documents=[c.content for c in chunks],
-            metadatas=[
-                {
-                    "project_id": pid,
-                    "document_id": c.document_id,
-                    "file_path": c.file_path,
-                    "language": c.language,
-                    "kind": c.kind,
-                    "symbol_name": c.symbol_name or "",
-                    "line_start": c.line_start,
-                    "line_end": c.line_end,
-                    "content_hash": c.content_hash,
-                }
-                for c in chunks
-            ],
-        )
+        for start in range(0, len(chunks), _CHROMA_UPSERT_BATCH_SIZE):
+            batch_chunks = chunks[start : start + _CHROMA_UPSERT_BATCH_SIZE]
+            batch_embeddings = embeddings[start : start + _CHROMA_UPSERT_BATCH_SIZE]
+            self._collection.upsert(
+                ids=[c.chunk_id for c in batch_chunks],
+                embeddings=batch_embeddings,
+                documents=[c.content for c in batch_chunks],
+                metadatas=[
+                    {
+                        "project_id": pid,
+                        "document_id": c.document_id,
+                        "file_path": c.file_path,
+                        "language": c.language,
+                        "kind": c.kind,
+                        "symbol_name": c.symbol_name or "",
+                        "line_start": c.line_start,
+                        "line_end": c.line_end,
+                        "content_hash": c.content_hash,
+                    }
+                    for c in batch_chunks
+                ],
+            )
         return len(chunks)
 
     def query(
@@ -113,11 +122,20 @@ class ChromaVectorStore(VectorStoreAdapter):
         query_embedding: list[float],
         top_k: int = 5,
         file_filter: str | None = None,
+        language_filter: str | None = None,
+        kind_filter: str | None = None,
     ) -> list[RetrievalChunk]:
         pid = validate_project_id(project_id)
-        where: dict[str, Any] = {"project_id": pid}
+        if top_k <= 0:
+            return []
+        filters: list[dict[str, Any]] = [{"project_id": pid}]
         if file_filter:
-            where = {"$and": [{"project_id": pid}, {"file_path": file_filter}]}
+            filters.append({"file_path": file_filter})
+        if language_filter:
+            filters.append({"language": language_filter})
+        if kind_filter:
+            filters.append({"kind": kind_filter})
+        where: dict[str, Any] = filters[0] if len(filters) == 1 else {"$and": filters}
 
         existing = self._collection.get(where={"project_id": pid}, include=[])
         available_count = len(existing.get("ids") or [])
@@ -237,13 +255,21 @@ class InMemoryVectorStore(VectorStoreAdapter):
         query_embedding: list[float],
         top_k: int = 5,
         file_filter: str | None = None,
+        language_filter: str | None = None,
+        kind_filter: str | None = None,
     ) -> list[RetrievalChunk]:
         pid = validate_project_id(project_id)
+        if top_k <= 0:
+            return []
         scored: list[RetrievalChunk] = []
         for ch, vec in self._records.values():
             if ch.project_id != pid:
                 continue
             if file_filter and ch.file_path != file_filter:
+                continue
+            if language_filter and ch.language != language_filter:
+                continue
+            if kind_filter and ch.kind != kind_filter:
                 continue
             sim = _cosine(query_embedding, vec)
             scored.append(
@@ -262,6 +288,7 @@ class InMemoryVectorStore(VectorStoreAdapter):
                         "document_id": ch.document_id,
                         "file_path": ch.file_path,
                         "language": ch.language,
+                        "kind": ch.kind,
                         "symbol_name": ch.symbol_name or "",
                         "line_start": ch.line_start,
                         "line_end": ch.line_end,
@@ -308,6 +335,7 @@ class InMemoryVectorStore(VectorStoreAdapter):
                     "document_id": ch.document_id,
                     "file_path": ch.file_path,
                     "language": ch.language,
+                    "kind": ch.kind,
                     "symbol_name": ch.symbol_name or "",
                     "line_start": ch.line_start,
                     "line_end": ch.line_end,

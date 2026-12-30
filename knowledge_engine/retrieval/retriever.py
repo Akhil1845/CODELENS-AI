@@ -36,11 +36,20 @@ class HybridRetriever:
         *,
         top_k: int = 5,
         file_filter: str | None = None,
+        language_filter: str | None = None,
+        kind_filter: str | None = None,
     ) -> list[RetrievalChunk]:
         pid = validate_project_id(project_id)
+        if not query or not query.strip() or top_k <= 0:
+            return []
         query_vec = self.embedder.embed_query(query)
         vector_hits = self.vector_store.query(
-            pid, query_vec, top_k=max(top_k * 2, 10), file_filter=file_filter
+            pid,
+            query_vec,
+            top_k=max(top_k * 2, 10),
+            file_filter=file_filter,
+            language_filter=language_filter,
+            kind_filter=kind_filter,
         )
         all_chunks = self.vector_store.list_project_chunks(pid)
 
@@ -56,6 +65,10 @@ class HybridRetriever:
             if ch.project_id != pid:
                 raise ProjectIsolationError("Lexical scan violated project isolation.")
             if file_filter and ch.file_path != file_filter:
+                continue
+            if language_filter and ch.language != language_filter:
+                continue
+            if kind_filter and ch.metadata.get("kind") != kind_filter:
                 continue
             chunk_tokens = _tokenize(f"{ch.file_path} {ch.content}")
             overlap = len(query_tokens & chunk_tokens)
