@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.app.database.session import get_db
@@ -189,3 +190,47 @@ def export_conversation(
             },
         )
     raise ValidationError("Unsupported export format. Use 'markdown' or 'json'.")
+
+
+class VoiceCommandRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=128)
+    transcript: str = Field(min_length=1, max_length=4000)
+
+
+def _classify_voice_intent(transcript: str) -> str:
+    lower = transcript.lower()
+    if any(w in lower for w in ("security", "vulnerab", "scan", "sbom")):
+        return "security_scan"
+    if any(w in lower for w in ("generate", "create", "scaffold", "build")):
+        return "generate_code"
+    if any(w in lower for w in ("test", "pytest", "coverage")):
+        return "run_tests"
+    if any(w in lower for w in ("explain", "how", "what", "why", "where")):
+        return "explain_code"
+    return "chat"
+
+
+@router.post("/voice-command", response_model=dict)
+async def handle_voice_command(
+    payload: VoiceCommandRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Parse a voice transcript into a structured intent and execute project-grounded RAG chat."""
+    project = get_accessible_project(db, payload.project_id, current_user)
+    intent = _classify_voice_intent(payload.transcript)
+    chat_res = await _coordinator.answer_project_question(
+        db,
+        project=project,
+        user_id=current_user.id,
+        question=payload.transcript.strip(),
+        conversation_id=None,
+    )
+    return {
+        "project_id": project.id,
+        "intent": intent,
+        "transcript": payload.transcript.strip(),
+        "answer": chat_res["answer"],
+        "conversation_id": chat_res["conversation_id"],
+        "citations": [c.model_dump(mode="json") for c in chat_res.get("citations", [])],
+    }

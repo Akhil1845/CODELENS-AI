@@ -770,6 +770,30 @@ export const codelensApi = {
     }>("/audit/soc2/evidence");
     return data;
   },
+
+  runLegalReview: async (projectId: string, policy = "copyleft_restricted") => {
+    const { data } = await apiClient.post<{
+      project_id: string;
+      policy: string;
+      status: string;
+      flagged_count: number;
+      compliant_count: number;
+      flagged_items: Array<{ id: string; title: string; severity: string; recommendation?: string }>;
+      disclaimer: string;
+    }>("/security/legal-review", { project_id: projectId, policy });
+    return data;
+  },
+
+  sendVoiceCommand: async (projectId: string, transcript: string) => {
+    const { data } = await apiClient.post<{
+      project_id: string;
+      intent: string;
+      transcript: string;
+      answer: string;
+      conversation_id: string;
+    }>("/chat/voice-command", { project_id: projectId, transcript });
+    return data;
+  },
 };
 
 export interface SseMessage {

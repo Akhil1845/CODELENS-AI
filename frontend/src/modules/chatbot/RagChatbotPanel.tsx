@@ -32,6 +32,9 @@ export function RagChatbotPanel({ projectId }: { projectId: string }) {
   const [memTitle, setMemTitle] = useState("");
   const [memContent, setMemContent] = useState("");
   const [memType, setMemType] = useState("project");
+  const [listening, setListening] = useState(false);
+  const [voiceTts, setVoiceTts] = useState(false);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
 
   const indexMutation = useMutation({
     mutationFn: () => codelensApi.ingestKnowledge(projectId),
@@ -92,6 +95,10 @@ export function RagChatbotPanel({ projectId }: { projectId: string }) {
         { role: "user", content: q },
         { role: "assistant", content: res.answer, citations: res.citations },
       ]);
+      if (voiceTts && typeof window !== "undefined" && "speechSynthesis" in window) {
+        const utter = new SpeechSynthesisUtterance(res.answer.slice(0, 400));
+        window.speechSynthesis.speak(utter);
+      }
       setQuestion("");
       void queryClient.invalidateQueries({ queryKey: ["chat-conversations", projectId] });
     },
@@ -116,6 +123,46 @@ export function RagChatbotPanel({ projectId }: { projectId: string }) {
     setMessages([]);
     setLastWarnings([]);
     setExportError(null);
+  };
+
+  const handleVoiceInput = () => {
+    setVoiceNote(null);
+    const w = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        interimResults: boolean;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+      };
+    };
+    const Rec = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+    if (!Rec) {
+      setVoiceNote("Browser SpeechRecognition API is unavailable; type your voice command above.");
+      return;
+    }
+    const rec = new Rec();
+    rec.lang = "en-US";
+    rec.interimResults = false;
+    setListening(true);
+    rec.onresult = (ev) => {
+      const transcript = ev.results[0]?.[0]?.transcript ?? "";
+      if (transcript.trim()) {
+        setQuestion(transcript.trim());
+      }
+    };
+    rec.onerror = () => setVoiceNote("Microphone capture failed or permission denied.");
+    rec.onend = () => setListening(false);
+    rec.start();
   };
 
   const handleExport = async (format: "markdown" | "json") => {
@@ -432,6 +479,24 @@ export function RagChatbotPanel({ projectId }: { projectId: string }) {
               className="flex-1 rounded-lg border border-slate-700 bg-surface-950 px-3 py-2 text-sm text-slate-100"
             />
             <button
+              type="button"
+              onClick={handleVoiceInput}
+              className="rounded-lg border border-slate-700 bg-surface-950 hover:bg-surface-800 px-3 py-2 text-xs font-medium text-slate-200"
+            >
+              {listening ? "Listening..." : "Voice Mic"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setVoiceTts((v) => !v)}
+              className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                voiceTts
+                  ? "border-brand-500 bg-brand-500/20 text-brand-300"
+                  : "border-slate-700 bg-surface-950 text-slate-300"
+              }`}
+            >
+              {voiceTts ? "TTS On" : "TTS Off"}
+            </button>
+            <button
               type="submit"
               disabled={askMutation.isPending || !question.trim()}
               className="rounded-lg bg-brand-500 hover:bg-brand-600 px-4 py-2 text-sm font-semibold text-slate-950 disabled:opacity-50"
@@ -439,6 +504,9 @@ export function RagChatbotPanel({ projectId }: { projectId: string }) {
               {askMutation.isPending ? "Asking..." : "Ask"}
             </button>
           </form>
+          {voiceNote && (
+            <div className="text-xs text-amber-300">{voiceNote}</div>
+          )}
 
           {askMutation.isError && (
             <div className="text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded p-2">

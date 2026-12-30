@@ -19,8 +19,12 @@ export function SecurityPanel({ projectId }: { projectId: string }) {
   const wcagMutation = useMutation({
     mutationFn: () => codelensApi.scanAccessibility(projectId),
   });
+  const legalMutation = useMutation({
+    mutationFn: () => codelensApi.runLegalReview(projectId),
+  });
 
   const report = mutation.data;
+  const legal = legalMutation.data;
   const wcag = wcagMutation.data as
     | {
         standard: string;
@@ -50,6 +54,14 @@ export function SecurityPanel({ projectId }: { projectId: string }) {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => legalMutation.mutate()}
+            disabled={legalMutation.isPending}
+            className="h-8 px-3 rounded border border-border-strong bg-surface hover:bg-surface-elevated disabled:opacity-50 font-label text-label-sm text-on-surface"
+          >
+            {legalMutation.isPending ? "Reviewing..." : "Legal Counsel"}
+          </button>
           <button
             type="button"
             onClick={() => wcagMutation.mutate()}
@@ -103,6 +115,20 @@ export function SecurityPanel({ projectId }: { projectId: string }) {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {legal && (
+        <div className="space-y-2 pt-3 border-t border-border text-xs">
+          <div className="flex items-center justify-between">
+            <h4 className="font-title text-title-md text-on-surface">
+              Legal License Counsel ({legal.policy})
+            </h4>
+            <span className="font-mono text-mono-sm text-on-surface-muted">
+              {legal.status} · {legal.flagged_count} flagged
+            </span>
+          </div>
+          <p className="text-on-surface-muted">{legal.disclaimer}</p>
         </div>
       )}
 
