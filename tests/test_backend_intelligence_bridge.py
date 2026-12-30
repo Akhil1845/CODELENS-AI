@@ -103,7 +103,9 @@ def test_intelligence_retrieval_mermaid_and_async_endpoints(tmp_path: Path) -> N
 
         graph = client.post("/api/v1/intelligence/architecture-graph", headers=headers, json={"project_id": pid})
         assert graph.status_code == 200
-        assert "layered_architecture" in graph.json()["diagrams"]
+        diagrams = graph.json()["diagrams"]
+        assert diagrams["layered_architecture"].strip()
+        assert diagrams["module_dependencies"].strip()
 
         persisted_graph = client.get(f"/api/v1/intelligence/architecture-graph/{pid}", headers=headers)
         assert persisted_graph.status_code == 200

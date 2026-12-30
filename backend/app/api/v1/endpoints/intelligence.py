@@ -133,7 +133,9 @@ def get_architecture_graph(
     workspace = resolve_project_workspace(project)
     max_bytes = get_settings().max_index_file_bytes
     svc = get_intelligence_service()
-    report = svc.analyze_project(project.id, workspace, max_file_bytes=max_bytes)
+    report, phase_e_diagrams = svc.analyze_project_with_diagrams(
+        project.id, workspace, max_file_bytes=max_bytes
+    )
 
     nodes: list[dict] = [{"id": "project", "label": project.name, "kind": "project", "evidence": "workspace"}]
     edges: list[dict] = []
@@ -180,16 +182,9 @@ def get_architecture_graph(
         mermaid_lines.append(f'  {e["from"]} -->|"{e["label"]} ({e["status"]})"| {e["to"]}')
 
     diagrams: dict[str, str] = {"system": "\n".join(mermaid_lines)}
-    try:
-        extra = svc.build_architecture_diagrams(
-            project.id, workspace, max_file_bytes=max_bytes
-        )
-        if isinstance(extra, dict):
-            for k, v in extra.items():
-                if isinstance(v, str) and v.strip():
-                    diagrams[k] = v
-    except Exception as exc:
-        diagrams.setdefault("system_note", f"Fallback diagram active ({type(exc).__name__})")
+    for k, v in phase_e_diagrams.items():
+        if isinstance(v, str) and v.strip():
+            diagrams[k] = v
 
     response_payload = {
         "project_id": project.id,
