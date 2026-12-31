@@ -7,6 +7,7 @@ from collections import Counter
 from functools import lru_cache
 from typing import Any
 
+from agent_engine.metering.ledger import UsageLedger
 from agent_engine.model_router.profiles import complexity_for_task, parse_route
 from agent_engine.providers.base import LLMProviderAdapter
 from agent_engine.providers.cloud import (
@@ -33,6 +34,7 @@ class ModelRouter:
         agent_model_routes: dict[str, tuple[str, str | None]] | None = None,
         complexity_routes: dict[str, str] | None = None,
         offline_only: bool | None = None,
+        ledger: UsageLedger | None = None,
     ) -> None:
         default_adapters: list[LLMProviderAdapter] = adapters or [
             OllamaProviderAdapter(),
@@ -54,6 +56,7 @@ class ModelRouter:
         self._usage_counter: Counter[str] = Counter()
         self._error_counter: Counter[str] = Counter()
         self._last_errors: dict[str, str] = {}
+        self.ledger: UsageLedger = ledger if ledger is not None else UsageLedger()
 
     def register_adapter(self, adapter: LLMProviderAdapter) -> None:
         """Register or replace an LLM provider adapter dynamically."""
@@ -123,6 +126,7 @@ class ModelRouter:
             "offline_only": self.is_offline_only(),
             "providers": statuses,
             "usage_calls": dict(self._usage_counter),
+            "usage_summary": self.ledger.summary(),
             "error_counts": dict(self._error_counter),
             "last_errors": dict(self._last_errors),
         }
@@ -139,6 +143,8 @@ class ModelRouter:
         timeout_seconds: float = 30.0,
         allow_fallback: bool = True,
         offline: bool | None = None,
+        project_id: str | None = None,
+        task_id: str | None = None,
     ) -> dict[str, Any]:
         offline_only = self.is_offline_only() if offline is None else offline
         if offline_only and provider is None:
@@ -244,9 +250,19 @@ class ModelRouter:
 
             if result.get("available"):
                 self._usage_counter[pname] += 1
+                meter = self.ledger.record(
+                    provider=str(result.get("provider") or pname),
+                    model=result.get("model") or call_model or adapter.default_model,
+                    raw_usage=result.get("usage"),
+                    latency_ms=latency_ms,
+                    task_type=task_type,
+                    project_id=project_id,
+                    task_id=task_id,
+                )
                 return {
                     **result,
                     "latency_ms": latency_ms,
+                    "metering": meter.model_dump(mode="json"),
                     "attempts": attempts,
                 }
 
