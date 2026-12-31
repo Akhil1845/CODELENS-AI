@@ -20,6 +20,7 @@ from agent_engine.checkpoints.approval import (
 )
 from agent_engine.evaluation.evaluator import evaluate_agent_output, evaluate_workflow
 from agent_engine.memory.agent_memory import AgentMemory
+from agent_engine.model_router.router import get_model_router
 from agent_engine.observability import (
     EventListener,
     progress_from_events,
@@ -700,6 +701,7 @@ class CentralOrchestrator:
             details=evaluation_summary,
         )
         pending_actions, fix_verification = self._collect_pending_actions(evaluated_outputs)
+        llm_usage = get_model_router().ledger.summary(task_id=state["task_id"])
         if pending_actions:
             summary += f" Pending approval: {len(pending_actions)} proposed change set(s)."
         return {
@@ -707,6 +709,7 @@ class CentralOrchestrator:
             "summary": summary,
             "pending_actions": pending_actions,
             "fix_verification": fix_verification,
+            "llm_usage": llm_usage,
             "agent_outputs": evaluated_outputs,
             "evaluation_summary": evaluation_summary,
             "execution_logs": logs,
