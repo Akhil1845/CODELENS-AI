@@ -126,6 +126,8 @@ def extract_llm_options(agent_input: AgentInput) -> dict[str, Any]:
         "temperature": temperature,
         "allow_fallback": bool(allow_fallback),
         "timeout_seconds": float(agent_input.timeout_seconds),
+        "project_id": agent_input.project_id,
+        "task_id": agent_input.task_id,
     }
 
 
