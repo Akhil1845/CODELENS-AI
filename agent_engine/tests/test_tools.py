@@ -97,3 +97,34 @@ def test_parse_pytest_report_counts_and_failures() -> None:
     unknown = parse_pytest_report("random log text")
     assert unknown["recognized"] is False
     assert unknown["passed"] == 0 and unknown["failures"] == []
+
+
+def test_patch_tools_empty_block_and_last_duplicate_explanation() -> None:
+    from agent_engine.tools.patch_tools import explanation_after_block, parse_file_blocks
+
+    text = (
+        "```python path=pkg/__init__.py\n```\n"
+        "Empty init.\n"
+        "```python path=a.py\nv1\n```\n"
+        "First explanation.\n"
+        "```python path=a.py\nv2\n```\n"
+        "Second explanation.\n"
+    )
+    assert parse_file_blocks(text) == [("pkg/__init__.py", ""), ("a.py", "v2\n")]
+    assert explanation_after_block(text, "a.py") == "Second explanation."
+
+
+def test_list_project_files_skips_escaping_symlinks(tmp_path: Path) -> None:
+    from agent_engine.tools.file_tools import list_project_files
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "ok.py").write_text("x = 1\n", encoding="utf-8")
+    outside = tmp_path / "secret.txt"
+    outside.write_text("top-secret\n", encoding="utf-8")
+    link = root / "escape.txt"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        return
+    assert list_project_files(root) == ["ok.py"]
