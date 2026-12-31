@@ -42,6 +42,7 @@ from agent_engine.workflows.definitions import (
 )
 from shared.contracts.agent_interface import AgentInput, AgentOutput
 from shared.enums import AgentStatus, ApprovalStatus
+from shared.exceptions import ValidationError
 from shared.utilities import validate_project_id
 
 _BUILTIN_STAGE_AGENTS: frozenset[str] = frozenset(
@@ -205,10 +206,11 @@ class CentralOrchestrator:
             routing_reason = f"named_workflow:{wf_name.strip().lower()}"
         elif parameters.get("auto_route") is True:
             intent = classify_intent(state.get("instruction", ""))
-            if intent.workflow_name and all(
-                self.registry.has(aid) for aid in resolve_workflow_agents(intent.workflow_name)
-            ):
-                selected = resolve_workflow_agents(intent.workflow_name)
+            intent_agents = (
+                resolve_workflow_agents(intent.workflow_name) if intent.workflow_name else None
+            )
+            if intent_agents and all(self.registry.has(aid) for aid in intent_agents):
+                selected = intent_agents
                 routing_reason = f"intent:{intent.workflow_name}"
             else:
                 selected = self.registry.select_agents_for_task(
@@ -837,12 +839,15 @@ class CentralOrchestrator:
         params = dict(parameters or {})
         if workflow_name is not None and "workflow_name" not in params:
             params["workflow_name"] = workflow_name
-        if max_retries is None and params.get("max_retries") is not None:
-            max_retries = int(params["max_retries"])
-        if retry_backoff_seconds is None and params.get("retry_backoff_seconds") is not None:
-            retry_backoff_seconds = float(params["retry_backoff_seconds"])
-        if default_timeout_seconds is None and params.get("timeout_seconds") is not None:
-            default_timeout_seconds = float(params["timeout_seconds"])
+        try:
+            if max_retries is None and params.get("max_retries") is not None:
+                max_retries = int(params["max_retries"])
+            if retry_backoff_seconds is None and params.get("retry_backoff_seconds") is not None:
+                retry_backoff_seconds = float(params["retry_backoff_seconds"])
+            if default_timeout_seconds is None and params.get("timeout_seconds") is not None:
+                default_timeout_seconds = float(params["timeout_seconds"])
+        except (TypeError, ValueError) as exc:
+            raise ValidationError(f"Invalid retry/timeout parameter: {exc}") from exc
         retry_cfg = RetryConfig(
             max_retries=(
                 max_retries if max_retries is not None else self.default_retry_config.max_retries
