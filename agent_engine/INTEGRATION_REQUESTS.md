@@ -1,48 +1,41 @@
-# Cross-Module Integration & Coordination Requests
+# Cross-Module Integration & Coordination Status
 
-This document records pending integration changes owned by other CodeLens AI teams so
-`agent_engine/` (Member 4) respects [DEVELOPMENT_RULES.md](../docs/team/DEVELOPMENT_RULES.md)
-Rules 2, 8, and 14.
+This document tracks cross-module integration status between `agent_engine/` (Member 4)
+and other CodeLens AI modules under [DEVELOPMENT_RULES.md](../docs/team/DEVELOPMENT_RULES.md).
 
-## 1. Shared Contract Owners (`shared/`)
+## 1. Shared Contract (`shared/contracts/agent_interface.py`)
 
-**Target file:** `shared/contracts/agent_interface.py`  
-**Owner:** Shared contract maintainers (all affected module owners per `shared/README.md` and Rule 14)
+- **Completed on `Vishwatej-AIagents`:** `AgentOutput.task_id` and `AgentDescriptor.run_after`
+  are now part of `shared/contracts/agent_interface.py`.
+- **Remaining:** Confirm sign-off with other module owners before merging to `Development`,
+  and decide whether a top-level `task` (instruction text) field is also wanted.
 
-### Request: Optional top-level `task_id` / `task` fields on `AgentOutput`
-- **Current gap:** `AgentOutput` exposes `agent_id`, `status`, `project_id`, `findings`, `evidence`, `errors`, `execution_time`, `summary`, `artifacts`, `metadata`, and `created_at`, but no top-level `task_id` or `task` field. `task_id` is currently placed in `metadata["task_id"]`.
-- **Proposed backward-compatible change (after owner sign-off):**
-  - Add optional `task_id: str | None = None` and `task: str | None = None` fields to `AgentOutput`.
-  - Keep `metadata["task_id"]` populated for backward compatibility.
-- **Current `agent_engine/` workaround (no `shared/` edit):**
-  - `CentralOrchestrator._run_single_agent()` guarantees `metadata["task_id"]`, `metadata["correlation_id"]`, and `metadata["owner_module"]` even for custom agents overriding `execute()`.
-  - `agent_engine.integration.extract_agent_task_id()` checks top-level `task_id` first and falls back to `metadata["task_id"]`.
+## 2. Backend API (`backend/app/api/v1/endpoints/agents.py`, `backend/app/schemas/api.py`)
 
-## 2. Backend & DB Owner (`backend/` — Member 2)
+- **Completed on `Vishwatej-AIagents`:** `/agents/run`, `/agents/run/stream` (SSE), and
+  `/agents/approvals/{thread_id}` expose `task_id`, `thread_id`, `routing_reason`,
+  `awaiting_approval`, `approval_gate`, `pending_actions`, `fix_verification`, `progress`,
+  and `evaluation_summary`.
+- **Remaining (Member 2 — Backend & DB):**
+  1. **Security (critical):** Enforce authentication/RBAC/project ownership on `/agents/*`
+     (especially `/agents/approvals/{thread_id}`) — align with `origin/Development` SEC-001/002/003.
+  2. **SSE cleanup:** Await cancelled `getter` future, cancel detached workflow task on client
+     disconnect, and avoid opening a second DB session via raw `db_dependency()` generator call.
+  3. **Durable approvals:** Replace `MemorySaver()` with a PostgreSQL/Redis-backed LangGraph
+     checkpointer if workflows must survive restarts or run across multiple workers.
+  4. **Config consolidation:** Decide whether to move `agent_engine/settings.py` fields into
+     `backend/app/core/config.py` to satisfy Rule 7 strictly.
 
-**Target files:** `backend/app/api/v1/endpoints/agents.py`, `backend/app/schemas/api.py`  
-**Owner:** Member 2 (Backend & DB)
+## 3. Frontend (`frontend/src/modules/agents/AgentWorkflowPanel.tsx`, `frontend/src/services/api.ts`)
 
-### Request A: Expose orchestration observability & approval fields
-- `CentralOrchestrator.execute()` already returns these fields (and `agent_engine.integration.serialize_workflow_response()` produces a JSON-safe dict):
-  - `approval_required: bool`
-  - `approval_status: str`
-  - `approval_gate: dict[str, Any]`
-  - `execution_logs: list[dict[str, Any]]`
-  - `evaluation_summary: dict[str, Any]`
-  - `routing_reason: str`
-  - `selected_agents: list[str]`
-  - `started_at: str | None`, `completed_at: str | None`, `total_execution_time: float`
-  - `interrupted: bool`, `interrupt_payload: Any`
-- **Proposed change (after Member 2 review):** Extend `AgentRunResponse` with optional fields (defaulted for backward compatibility) and map them from `serialize_workflow_response(result)`.
+- **Remaining (Member 1 — Frontend):**
+  1. Remove `"agent_timed_out"` from `FINISHED_EVENTS` so retrying agents do not briefly show as
+     finished/100%.
+  2. Guard `JSON.parse()` in `parseSseMessages()` and handle `\r\n` SSE line endings.
+  3. Align browser auth token handling with `origin/Development` HttpOnly cookies + CSRF (SEC-003).
 
-### Request B: Persistent checkpointer & HTTP approval-resume endpoint
-- `get_orchestrator()` remains stateless (`checkpointer=None`) by default.
-- For single-process dev/testing, `agent_engine.checkpoints.factory.create_resumable_orchestrator()` wires an in-memory `MemorySaver`.
-- **Decision needed from Member 2:** Confirm whether multi-worker HTTP resume is in scope; if yes, select a persistent LangGraph checkpointer backed by the central PostgreSQL/Redis infrastructure owned by `backend/` and expose e.g. `POST /api/v1/agents/{thread_id}/resume`.
+## 4. Branch Sync
 
-## 3. Remote `Development` Sync Checklist
-
-- Local `origin/Development` ref in this workspace is at `a5775e3` (`Initial commit`).
-- A read-only dry-run indicated newer remote commits exist on `Development`, `main`, `Backend---Yesh`, `project-intelligence`, `feature/security-testing`, and `Frontend`.
-- Before opening a PR targeting `Development`, fetch remote refs and verify compatibility with any changes to `shared/`, `intelligence/`, `backend/`, `knowledge_engine/`, `code_engine/`, `security_qa/`, or `devops/`.
+- `origin/Development` (`1b5307a`) has newer security commits (`SEC-001/002/003`) not yet on
+  `Vishwatej-AIagents`. Reconcile via PR/merge into `Development` with team review — never push
+  directly to `main`.
