@@ -47,6 +47,7 @@ class WorkflowState(TypedDict, total=False):
     approval_gate: dict[str, Any]
     execution_logs: list[dict[str, Any]]
     evaluation_summary: dict[str, Any]
+    llm_usage: dict[str, Any]
     errors: list[str]
     summary: str
     status: str
