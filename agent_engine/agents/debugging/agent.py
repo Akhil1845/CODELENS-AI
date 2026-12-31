@@ -22,12 +22,12 @@ def _project_relative(project_root: Path, frame_file: str) -> str | None:
     """Map a traceback frame path onto the project workspace, or ``None`` if external."""
     root = project_root.resolve()
     candidate = Path(frame_file)
-    if candidate.is_absolute():
-        try:
-            return candidate.resolve().relative_to(root).as_posix()
-        except ValueError:
-            return None
-    return candidate.as_posix() if (root / candidate).is_file() else None
+    resolved = candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
+    try:
+        rel = resolved.relative_to(root)
+    except ValueError:
+        return None
+    return rel.as_posix() if resolved.is_file() else None
 
 
 def locate_project_frames(project_path: str | None, frames: list[dict[str, Any]]) -> list[dict]:
