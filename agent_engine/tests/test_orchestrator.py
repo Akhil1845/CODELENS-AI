@@ -1014,3 +1014,31 @@ async def test_independent_specialists_run_as_parallel_langgraph_branches() -> N
     assert set(result["agent_outputs"]) == {"branch_a", "branch_b", "branch_c"}
     assert elapsed < 0.8
     assert "branch_results" not in result or result["branch_results"] == []
+
+
+def test_progress_does_not_count_retried_timeout_as_finished() -> None:
+    from agent_engine.observability import progress_from_events
+
+    events = [
+        {"event": "agent_started", "agent_id": "slow"},
+        {"event": "agent_timed_out", "agent_id": "slow"},
+        {"event": "agent_retry_scheduled", "agent_id": "slow"},
+    ]
+    mid = progress_from_events(events, ["slow"])
+    assert mid["finished_agents"] == 0
+    assert mid["percent"] == 0.0
+
+    done = progress_from_events([*events, {"event": "agent_completed", "agent_id": "slow"}], ["slow"])
+    assert done["finished_agents"] == 1
+    assert done["percent"] == 100.0
+
+
+async def test_invalid_retry_or_timeout_parameter_raises_validation_error() -> None:
+    orchestrator = CentralOrchestrator(registry=AgentRegistry())
+    with pytest.raises(ValidationError, match="Invalid retry/timeout parameter"):
+        await orchestrator.execute(
+            project_id="proj_bad_param",
+            project_path=None,
+            instruction="test",
+            parameters={"max_retries": "not-an-int"},
+        )
