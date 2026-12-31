@@ -48,7 +48,7 @@ def reset_event_listener(token: Token[EventListener | None]) -> None:
 
 
 _FINISHED_AGENT_EVENTS = frozenset(
-    {"agent_completed", "agent_failed", "agent_timed_out", "agent_blocked"}
+    {"agent_completed", "agent_failed", "agent_blocked"}
 )
 
 
