@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from agent_engine.mcp.registry import McpToolRegistry, get_mcp_registry
 from agent_engine.model_router.router import ModelRouter, get_model_router
 from code_engine.service import CodeEngineService, get_code_engine
 from devops.service import DevOpsService, get_devops_service
@@ -22,6 +23,7 @@ class SharedAgentToolbox:
         security_qa: SecurityQAService | None = None,
         devops: DevOpsService | None = None,
         model_router: ModelRouter | None = None,
+        mcp: McpToolRegistry | None = None,
     ) -> None:
         self._intelligence = intelligence
         self._knowledge = knowledge
@@ -29,6 +31,7 @@ class SharedAgentToolbox:
         self._security_qa = security_qa
         self._devops = devops
         self._model_router = model_router
+        self._mcp = mcp
 
     @property
     def intelligence(self) -> IntelligenceService:
@@ -53,6 +56,10 @@ class SharedAgentToolbox:
     @property
     def model_router(self) -> ModelRouter:
         return self._model_router if self._model_router is not None else get_model_router()
+
+    @property
+    def mcp(self) -> McpToolRegistry:
+        return self._mcp if self._mcp is not None else get_mcp_registry()
 
 
 def get_shared_toolbox() -> SharedAgentToolbox:
