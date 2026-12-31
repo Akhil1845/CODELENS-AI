@@ -6,12 +6,18 @@ import asyncio
 import hashlib
 import importlib.util
 import re
+import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-from devops.health.checker import validate_external_url, validate_redirect_chain_url
+from devops.health.checker import (
+    detect_dns_rebinding,
+    validate_external_url,
+    validate_redirect_chain_url,
+)
 from shared.enums import EvidenceStatus
 from shared.exceptions import PathTraversalError
 from shared.utilities import safe_resolve_path
@@ -27,6 +33,17 @@ _MAX_TIMEOUT_SECONDS = 60
 _MAX_BROKEN_LINKS_CHECK = 25
 _MAX_ROUTE_REDIRECT_HOPS = 5
 _REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
+_MAX_CONCURRENT_BROWSER_RUNS = 4
+_BROWSER_SEMAPHORE = asyncio.Semaphore(_MAX_CONCURRENT_BROWSER_RUNS)
+
+VIEWPORT_PRESETS: dict[str, dict[str, int]] = {
+    "desktop": {"width": 1440, "height": 900},
+    "mobile": {"width": 390, "height": 844},
+}
+
+_CAPTCHA_MFA_RE = re.compile(
+    r"(?i)\b(?:recaptcha|hcaptcha|turnstile|verify you are human|two-factor|2fa|mfa|one-time password)\b"
+)
 
 _UI_ERROR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("nextjs_runtime_error", re.compile(r"unhandled runtime error|__next_error__", re.IGNORECASE)),
@@ -74,14 +91,36 @@ def _detect_ui_errors(visible_text: str, *, html_len: int = 0) -> list[dict[str,
     return findings
 
 
+def enforce_artifact_retention(directory: Path | str, *, max_files: int = 50) -> int:
+    """Prune oldest screenshot/diff artifacts inside directory beyond max_files."""
+    target = Path(directory)
+    if not target.exists() or not target.is_dir():
+        return 0
+    files = sorted(
+        (p for p in target.iterdir() if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg"}),
+        key=lambda p: p.stat().st_mtime,
+    )
+    removed = 0
+    overflow = len(files) - max(1, int(max_files))
+    if overflow > 0:
+        for old_file in files[:overflow]:
+            try:
+                old_file.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def compare_screenshots(
     baseline_path: Path | str,
     current_path: Path | str,
     *,
     allowed_dir: Path | str | None = None,
     threshold_ratio: float = 0.01,
+    diff_output_name: str | None = None,
 ) -> dict[str, Any]:
-    """Compare two screenshots for visual regression without fabricating similarity scores."""
+    """Compare two screenshots for visual regression and optionally emit a diff image."""
     try:
         base = (
             safe_resolve_path(allowed_dir, baseline_path)
@@ -147,6 +186,15 @@ def compare_screenshots(
         changed_channels = sum(1 for val in raw_pixels if val > 10)
         total_channels = max(len(raw_pixels), 1)
         diff_ratio = round(changed_channels / total_channels, 6)
+        diff_path_str: str | None = None
+        if diff_output_name and allowed_dir:
+            try:
+                diff_target = safe_resolve_path(allowed_dir, diff_output_name)
+                diff_target.parent.mkdir(parents=True, exist_ok=True)
+                diff.save(diff_target)
+                diff_path_str = str(diff_target)
+            except PathTraversalError:
+                diff_path_str = None
         return {
             "compared": True,
             "status": EvidenceStatus.RUNTIME_VERIFIED.value,
@@ -155,6 +203,7 @@ def compare_screenshots(
             "diff_ratio": diff_ratio,
             "threshold_ratio": threshold_ratio,
             "regression_detected": size_mismatch or diff_ratio > threshold_ratio,
+            "diff_image_path": diff_path_str,
             "baseline_sha256": base_sha,
             "current_sha256": curr_sha,
         }
@@ -212,10 +261,15 @@ async def _run_with_page(
     target_url: str,
     timeout_ms: int,
     check_links: bool,
+    crawl_depth: int,
+    max_pages: int,
+    same_origin_only: bool,
     auth_config: dict[str, Any] | None,
     screenshot_file: Path | None,
     baseline_screenshot: Path | None,
     screenshot_dir: Path | str | None,
+    diff_output_name: str | None,
+    initial_ips: list[str],
     url_validator: Callable[[str], tuple[bool, str | None, list[str]]],
     link_prober: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
@@ -332,6 +386,16 @@ async def _run_with_page(
     if auth_config:
         login_url = str(auth_config["login_url"])
         await page.goto(login_url, timeout=timeout_ms, wait_until="domcontentloaded")
+        login_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
+        if _CAPTCHA_MFA_RE.search(str(login_text or "")):
+            return {
+                "executed": True,
+                "status": EvidenceStatus.BLOCKED.value,
+                "target_url": target_url,
+                "error": "CAPTCHA or MFA challenge detected; automated authentication stopped without bypassing.",
+                "auth_flow": {"executed": True, "blocked_by_challenge": True},
+                "blocked_requests": blocked_requests,
+            }
         await page.fill(str(auth_config["username_selector"]), str(auth_config["username"]))
         await page.fill(str(auth_config["password_selector"]), str(auth_config["password"]))
         await page.click(str(auth_config["submit_selector"]), timeout=timeout_ms)
@@ -340,11 +404,26 @@ async def _run_with_page(
             await page.wait_for_selector(str(success_selector), timeout=timeout_ms)
         post_auth_url = str(getattr(page, "url", login_url))
         ok, err = validate_redirect_chain_url(post_auth_url, allow_http=False)
+        protected_accessible: bool | None = None
+        protected_url = auth_config.get("protected_url")
+        if ok and protected_url:
+            p_ok, _, _ = url_validator(str(protected_url))
+            if p_ok:
+                p_resp = await page.goto(str(protected_url), timeout=timeout_ms, wait_until="domcontentloaded")
+                p_status = getattr(p_resp, "status", None) if p_resp is not None else None
+                protected_accessible = isinstance(p_status, int) and p_status < 400
+        logout_clicked = False
+        logout_selector = auth_config.get("logout_selector")
+        if ok and logout_selector:
+            await page.click(str(logout_selector), timeout=timeout_ms)
+            logout_clicked = True
         auth_result = {
             "executed": True,
             "redirect_valid": ok,
             "error": err,
             "final_url": post_auth_url if ok else None,
+            "protected_accessible": protected_accessible,
+            "logout_executed": logout_clicked,
         }
         if not ok:
             return {
@@ -356,9 +435,11 @@ async def _run_with_page(
                 "blocked_requests": blocked_requests,
             }
 
+    nav_start = time.monotonic()
     response = await page.goto(target_url, timeout=timeout_ms, wait_until="domcontentloaded")
+    load_duration_ms = round((time.monotonic() - nav_start) * 1000, 2)
     final_url = str(getattr(page, "url", target_url))
-    redirect_ok, redirect_err, _ = url_validator(final_url)
+    redirect_ok, redirect_err, latest_ips = url_validator(final_url)
     if not redirect_ok:
         return {
             "executed": True,
@@ -366,6 +447,20 @@ async def _run_with_page(
             "target_url": target_url,
             "final_url": final_url,
             "error": f"Redirect target blocked by SSRF guard: {redirect_err}",
+            "blocked_requests": blocked_requests,
+        }
+    if (
+        urlparse(final_url).hostname == urlparse(target_url).hostname
+        and initial_ips
+        and latest_ips
+        and detect_dns_rebinding(initial_ips, latest_ips)
+    ):
+        return {
+            "executed": True,
+            "status": EvidenceStatus.BLOCKED.value,
+            "target_url": target_url,
+            "final_url": final_url,
+            "error": "Potential DNS rebinding detected between validation and navigation.",
             "blocked_requests": blocked_requests,
         }
 
@@ -377,21 +472,37 @@ async def _run_with_page(
 
     broken_links: list[dict[str, Any]] = []
     links_checked = 0
+    pages_crawled = 1
     if check_links:
+        target_origin = f"{urlparse(final_url).scheme}://{urlparse(final_url).netloc}".lower()
         raw_hrefs = await page.evaluate(
             "() => Array.from(document.querySelectorAll('a[href]')).map(a => a.getAttribute('href'))"
         )
-        unique_links: list[str] = []
+        queue: deque[tuple[str, int]] = deque()
+        seen_links: set[str] = set()
         for href in raw_hrefs or []:
             if not isinstance(href, str) or not _is_checkable_link(href):
                 continue
             absolute = urljoin(final_url, href)
-            if absolute not in unique_links:
-                unique_links.append(absolute)
-            if len(unique_links) >= _MAX_BROKEN_LINKS_CHECK:
+            if absolute in seen_links:
+                continue
+            if same_origin_only and f"{urlparse(absolute).scheme}://{urlparse(absolute).netloc}".lower() != target_origin:
+                # Still SSRF-validate external links but do not crawl further.
+                ext_ok, ext_err, _ = url_validator(absolute)
+                if not ext_ok:
+                    broken_links.append(
+                        {"url": absolute, "status": None, "reason": f"Blocked: {ext_err}"}
+                    )
+                continue
+            seen_links.add(absolute)
+            queue.append((absolute, 1))
+            if len(seen_links) >= max(1, min(max_pages, _MAX_BROKEN_LINKS_CHECK)):
                 break
 
-        for link in unique_links:
+        while queue and links_checked < max(1, min(max_pages, _MAX_BROKEN_LINKS_CHECK)):
+            link, depth = queue.popleft()
+            if depth > max(1, crawl_depth):
+                continue
             link_ok, link_err, _ = url_validator(link)
             if not link_ok:
                 broken_links.append(
@@ -426,14 +537,18 @@ async def _run_with_page(
                 baseline_screenshot,
                 screenshot_file,
                 allowed_dir=screenshot_dir,
+                diff_output_name=diff_output_name,
             )
 
     return {
         "executed": True,
         "status": EvidenceStatus.RUNTIME_VERIFIED.value,
+        "isolation_level": "browser_context",
+        "isolation_note": "Browser contexts isolate sessions but do not replace container/egress firewall isolation.",
         "target_url": target_url,
         "final_url": final_url,
         "status_code": status_code,
+        "load_duration_ms": load_duration_ms,
         "title": title,
         "auth_flow": auth_result,
         "console_errors": console_errors,
@@ -441,6 +556,7 @@ async def _run_with_page(
         "ui_errors": ui_errors,
         "failed_requests": failed_requests,
         "blocked_requests": blocked_requests,
+        "pages_crawled": pages_crawled,
         "links_checked": links_checked,
         "broken_links": broken_links,
         "screenshot": screenshot_result,
@@ -452,9 +568,14 @@ async def run_browser_checks(
     *,
     timeout_seconds: int = 20,
     check_links: bool = True,
+    crawl_depth: int = 1,
+    max_pages: int = _MAX_BROKEN_LINKS_CHECK,
+    same_origin_only: bool = True,
+    viewport: str = "desktop",
     auth_config: dict[str, Any] | None = None,
     screenshot_name: str | None = None,
     baseline_screenshot: str | None = None,
+    diff_output_name: str | None = None,
     screenshot_dir: Path | str | None = None,
     playwright_factory: Callable[[], Any] | None = None,
     url_validator: Callable[[str], tuple[bool, str | None, list[str]]] | None = None,
@@ -468,7 +589,7 @@ async def run_browser_checks(
     validator = url_validator or (
         lambda u: validate_external_url(u, allow_http=True, resolve_dns=True)
     )
-    ok, err, _ = validator(target_url)
+    ok, err, initial_ips = validator(target_url)
     if not ok:
         return {
             "executed": False,
@@ -484,6 +605,17 @@ async def run_browser_checks(
             "status": EvidenceStatus.BLOCKED.value,
             "target_url": target_url,
             "error": auth_err,
+        }
+
+    # URL checks and Playwright request interception cannot constrain Chromium's
+    # actual DNS resolution or every network transport. Do not launch a real
+    # browser until an independently enforced egress boundary is available.
+    if playwright_factory is None:
+        return {
+            "executed": False,
+            "status": EvidenceStatus.BLOCKED.value,
+            "target_url": target_url,
+            "error": "Browser execution requires an enforced network isolation boundary, which is not configured.",
         }
 
     screenshot_file, ss_err = _resolve_screenshot_path(screenshot_name, screenshot_dir)
@@ -526,49 +658,57 @@ async def run_browser_checks(
 
         return await probe_http_health(url, max_redirects=0)
 
+    vp = VIEWPORT_PRESETS.get(viewport.lower(), VIEWPORT_PRESETS["desktop"])
     try:
-        if playwright_factory is not None:
-            pw_manager = playwright_factory()
-        else:
-            from playwright.async_api import async_playwright  # type: ignore[import-not-found]
+        async with _BROWSER_SEMAPHORE:
+            if playwright_factory is not None:
+                pw_manager = playwright_factory()
+            else:
+                from playwright.async_api import async_playwright  # type: ignore[import-not-found]
 
-            pw_manager = async_playwright()
+                pw_manager = async_playwright()
 
-        pw = await pw_manager.__aenter__()
-        browser = await pw.chromium.launch(
-            headless=True,
-            args=[
-                "--disable-gpu",
-                "--disable-dev-shm-usage",
-                "--no-first-run",
-                "--disable-extensions",
-                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            ],
-        )
-        context = await browser.new_context(
-            ignore_https_errors=False,
-            java_script_enabled=True,
-            accept_downloads=False,
-            service_workers="block",
-        )
-        page = await context.new_page()
+            pw = await pw_manager.__aenter__()
+            browser = await pw.chromium.launch(
+                headless=True,
+                args=[
+                    "--disable-gpu",
+                    "--disable-dev-shm-usage",
+                    "--no-first-run",
+                    "--disable-extensions",
+                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                ],
+            )
+            context = await browser.new_context(
+                ignore_https_errors=False,
+                java_script_enabled=True,
+                accept_downloads=False,
+                service_workers="block",
+                viewport=vp,
+            )
+            page = await context.new_page()
 
-        return await asyncio.wait_for(
-            _run_with_page(
-                page=page,
-                context=context,
-                target_url=target_url,
-                timeout_ms=timeout_ms,
-                check_links=check_links,
-                auth_config=auth_config,
-                screenshot_file=screenshot_file,
-                baseline_screenshot=baseline_file,
-                screenshot_dir=screenshot_dir,
-                url_validator=validator,
-                link_prober=link_prober or _default_link_probe,
-            ),
-            timeout=float(bounded_timeout),
-        )
+            return await asyncio.wait_for(
+                _run_with_page(
+                    page=page,
+                    context=context,
+                    target_url=target_url,
+                    timeout_ms=timeout_ms,
+                    check_links=check_links,
+                    crawl_depth=crawl_depth,
+                    max_pages=max_pages,
+                    same_origin_only=same_origin_only,
+                    auth_config=auth_config,
+                    screenshot_file=screenshot_file,
+                    baseline_screenshot=baseline_file,
+                    screenshot_dir=screenshot_dir,
+                    diff_output_name=diff_output_name,
+                    initial_ips=initial_ips,
+                    url_validator=validator,
+                    link_prober=link_prober or _default_link_probe,
+                ),
+                timeout=float(bounded_timeout),
+            )
     except TimeoutError:
         return {
             "executed": True,

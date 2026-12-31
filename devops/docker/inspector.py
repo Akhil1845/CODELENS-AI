@@ -163,6 +163,47 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \\
     CMD wget -qO- http://127.0.0.1:{port}{health_path} >/dev/null 2>&1 || exit 1
 CMD {_split_cmd_json(start_cmd or 'node index.js')}
 """
+    elif language == "java" or framework in {"spring-boot", "java"}:
+        java_ver = version if re.match(r"^\d+", str(version or "")) else "21"
+        is_gradle = str(app.get("package_manager") or "").lower() == "gradle"
+        if is_gradle:
+            dockerfile = f"""# syntax=docker/dockerfile:1
+FROM eclipse-temurin:{java_ver}-jdk-alpine AS builder
+WORKDIR /src
+COPY gradlew* build.gradle* settings.gradle* ./
+COPY gradle* ./gradle
+COPY src ./src
+RUN ./gradlew --no-daemon bootJar -x test || gradle --no-daemon bootJar -x test
+
+FROM eclipse-temurin:{java_ver}-jre-alpine AS runtime
+WORKDIR /app
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+COPY --from=builder /src/build/libs/*.jar /app/app.jar
+USER appuser
+EXPOSE {port}
+HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \\
+    CMD wget -qO- http://127.0.0.1:{port}{health_path} >/dev/null 2>&1 || exit 1
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+"""
+        else:
+            dockerfile = f"""# syntax=docker/dockerfile:1
+FROM maven:3.9-eclipse-temurin-{java_ver}-alpine AS builder
+WORKDIR /src
+COPY pom.xml ./
+RUN mvn -B dependency:go-offline
+COPY src ./src
+RUN mvn -B package -DskipTests
+
+FROM eclipse-temurin:{java_ver}-jre-alpine AS runtime
+WORKDIR /app
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+COPY --from=builder /src/target/*.jar /app/app.jar
+USER appuser
+EXPOSE {port}
+HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \\
+    CMD wget -qO- http://127.0.0.1:{port}{health_path} >/dev/null 2>&1 || exit 1
+ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+"""
     elif language == "go":
         go_ver = version if re.match(r"^\d+\.\d+", version) else "1.23"
         dockerfile = f"""# syntax=docker/dockerfile:1
@@ -211,10 +252,12 @@ CMD ["python", "app.py"]
         "framework": framework,
         "content": dockerfile,
         "validation": validation,
+        "existing_file_detected": "Dockerfile" in (profile.get("docker_files") or []),
+        "overwrite_requires_approval": "Dockerfile" in (profile.get("docker_files") or []),
         "deployment_status": DeploymentStatus.PREPARED.value,
         "evidence_status": EvidenceStatus.CONFIGURATION_CONFIRMED.value,
         "deployed": False,
-        "note": "Dockerfile generated only; no image was built or deployed.",
+        "note": "Dockerfile generated as preview only; no existing files overwritten and no image built or deployed.",
     }
 
 
@@ -438,15 +481,18 @@ def generate_docker_compose(
         compose_obj["volumes"] = volumes
     content = _emit_yaml(compose_obj)
     validation = validate_docker_compose(content)
+    existing_compose = any("compose" in f.lower() for f in (profile.get("docker_files") or []))
     return {
         "filename": "docker-compose.yml",
         "content": content,
         "services": list(services.keys()),
         "validation": validation,
+        "existing_file_detected": existing_compose,
+        "overwrite_requires_approval": existing_compose,
         "deployment_status": DeploymentStatus.PREPARED.value,
         "evidence_status": EvidenceStatus.CONFIGURATION_CONFIRMED.value,
         "deployed": False,
-        "note": "docker-compose.yml generated only; no containers were launched.",
+        "note": "docker-compose.yml generated as preview only; no existing files overwritten and no containers launched.",
     }
 
 

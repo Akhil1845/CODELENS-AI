@@ -1,4 +1,4 @@
-"""GitHub API integration client reading token strictly from environment settings."""
+"""GitHub API integration client with rate-limit handling, pagination, and secret masking."""
 
 from __future__ import annotations
 
@@ -8,12 +8,13 @@ from typing import Any
 import httpx
 
 from backend.app.core.config import get_settings
-from devops.ci_cd.inspector import analyze_ci_logs, mask_sensitive_log_data
+from devops.ci_cd.inspector import analyze_ci_logs, identify_failed_steps, mask_sensitive_log_data
 from devops.health.checker import validate_external_url
 from shared.enums import DeploymentStatus
 from shared.schemas import DevOpsActionProposal
 
 _REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+_MAX_LOG_BYTES = 250_000
 
 
 def _validate_owner_repo(owner: str, repo: str) -> str | None:
@@ -22,6 +23,20 @@ def _validate_owner_repo(owner: str, repo: str) -> str | None:
     if not _REPO_SLUG_RE.match(repo or "") or repo in {".", ".."}:
         return "Invalid GitHub repository name."
     return None
+
+
+def _extract_rate_limit(headers: httpx.Headers) -> dict[str, Any]:
+    remaining = headers.get("x-ratelimit-remaining")
+    reset = headers.get("x-ratelimit-reset")
+    retry_after = headers.get("retry-after")
+    info: dict[str, Any] = {}
+    if remaining is not None:
+        info["remaining"] = int(remaining) if remaining.isdigit() else remaining
+    if reset is not None:
+        info["reset_epoch"] = int(reset) if reset.isdigit() else reset
+    if retry_after is not None:
+        info["retry_after_seconds"] = int(retry_after) if retry_after.isdigit() else retry_after
+    return info
 
 
 class GitHubClient:
@@ -52,16 +67,33 @@ class GitHubClient:
         url = f"{base}{path}"
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             resp = await client.get(url, headers=self._headers(), params=params)
+            rate_limit = _extract_rate_limit(resp.headers)
+            is_rate_limited = resp.status_code == 429 or (
+                resp.status_code == 403 and rate_limit.get("remaining") == 0
+            )
+            if is_rate_limited:
+                return {
+                    "configured": True,
+                    "status_code": resp.status_code,
+                    "rate_limited": True,
+                    "rate_limit": rate_limit,
+                    "data": None,
+                    "error": "GitHub API rate limit exceeded; retry after reset window.",
+                }
             if resp.status_code >= 400:
                 return {
                     "configured": True,
                     "status_code": resp.status_code,
+                    "rate_limited": False,
+                    "rate_limit": rate_limit,
                     "data": None,
                     "error": mask_sensitive_log_data(resp.text[:400]),
                 }
             return {
                 "configured": True,
                 "status_code": resp.status_code,
+                "rate_limited": False,
+                "rate_limit": rate_limit,
                 "data": resp.json(),
                 "error": None,
             }
@@ -72,12 +104,15 @@ class GitHubClient:
             return {"configured": self.is_configured(), "error": err, "data": None}
         return await self._api_get(f"/repos/{owner}/{repo}")
 
-    async def list_workflows(self, owner: str, repo: str) -> dict[str, Any]:
+    async def list_workflows(
+        self, owner: str, repo: str, *, page: int = 1, per_page: int = 30
+    ) -> dict[str, Any]:
         """List GitHub Actions workflows for an authorized repository."""
         err = _validate_owner_repo(owner, repo)
         if err:
             return {"configured": self.is_configured(), "error": err, "workflows": []}
-        result = await self._api_get(f"/repos/{owner}/{repo}/actions/workflows")
+        params = {"page": max(1, int(page)), "per_page": max(1, min(int(per_page), 50))}
+        result = await self._api_get(f"/repos/{owner}/{repo}/actions/workflows", params=params)
         if result.get("error") or not result.get("configured"):
             return {**result, "workflows": []}
         workflows = [
@@ -90,7 +125,15 @@ class GitHubClient:
             }
             for wf in (result["data"] or {}).get("workflows", [])
         ]
-        return {"configured": True, "status_code": result["status_code"], "workflows": workflows, "error": None}
+        return {
+            "configured": True,
+            "status_code": result["status_code"],
+            "page": params["page"],
+            "per_page": params["per_page"],
+            "rate_limit": result.get("rate_limit", {}),
+            "workflows": workflows,
+            "error": None,
+        }
 
     async def list_workflow_runs(
         self,
@@ -100,13 +143,17 @@ class GitHubClient:
         workflow_id: int | str | None = None,
         branch: str | None = None,
         status: str | None = None,
+        page: int = 1,
         per_page: int = 20,
     ) -> dict[str, Any]:
-        """List workflow runs with optional workflow, branch, and status filters."""
+        """List workflow runs with pagination and optional workflow, branch, and status filters."""
         err = _validate_owner_repo(owner, repo)
         if err:
             return {"configured": self.is_configured(), "error": err, "runs": []}
-        params: dict[str, Any] = {"per_page": max(1, min(per_page, 50))}
+        params: dict[str, Any] = {
+            "page": max(1, int(page)),
+            "per_page": max(1, min(int(per_page), 50)),
+        }
         if branch:
             params["branch"] = branch
         if status:
@@ -134,16 +181,29 @@ class GitHubClient:
             }
             for run in (result["data"] or {}).get("workflow_runs", [])
         ]
-        return {"configured": True, "status_code": result["status_code"], "runs": runs, "error": None}
+        return {
+            "configured": True,
+            "status_code": result["status_code"],
+            "page": params["page"],
+            "per_page": params["per_page"],
+            "rate_limit": result.get("rate_limit", {}),
+            "runs": runs,
+            "error": None,
+        }
 
-    async def list_run_jobs(self, owner: str, repo: str, run_id: int) -> dict[str, Any]:
-        """List jobs and steps for a specific GitHub Actions workflow run."""
+    async def list_run_jobs(
+        self, owner: str, repo: str, run_id: int, *, page: int = 1, per_page: int = 30
+    ) -> dict[str, Any]:
+        """List jobs, steps, and failed steps for a GitHub Actions workflow run."""
         err = _validate_owner_repo(owner, repo)
         if err:
-            return {"configured": self.is_configured(), "error": err, "jobs": []}
-        result = await self._api_get(f"/repos/{owner}/{repo}/actions/runs/{int(run_id)}/jobs")
+            return {"configured": self.is_configured(), "error": err, "jobs": [], "failed_steps": []}
+        params = {"page": max(1, int(page)), "per_page": max(1, min(int(per_page), 50))}
+        result = await self._api_get(
+            f"/repos/{owner}/{repo}/actions/runs/{int(run_id)}/jobs", params=params
+        )
         if result.get("error") or not result.get("configured"):
-            return {**result, "jobs": []}
+            return {**result, "jobs": [], "failed_steps": []}
         jobs = [
             {
                 "id": job.get("id"),
@@ -165,7 +225,16 @@ class GitHubClient:
             }
             for job in (result["data"] or {}).get("jobs", [])
         ]
-        return {"configured": True, "status_code": result["status_code"], "jobs": jobs, "error": None}
+        return {
+            "configured": True,
+            "status_code": result["status_code"],
+            "page": params["page"],
+            "per_page": params["per_page"],
+            "rate_limit": result.get("rate_limit", {}),
+            "jobs": jobs,
+            "failed_steps": identify_failed_steps(jobs),
+            "error": None,
+        }
 
     async def fetch_job_logs(
         self,
@@ -173,10 +242,11 @@ class GitHubClient:
         repo: str,
         job_id: int,
         *,
+        workflow_name: str | None = None,
         job_name: str | None = None,
         analyze: bool = True,
     ) -> dict[str, Any]:
-        """Fetch raw GitHub Actions job logs, mask secrets, and optionally classify failures."""
+        """Fetch raw GitHub Actions job logs (size-bounded), mask secrets, and classify failures."""
         err = _validate_owner_repo(owner, repo)
         if err:
             return {"configured": self.is_configured(), "error": err, "logs": None}
@@ -198,29 +268,34 @@ class GitHubClient:
                         "error": f"Blocked log redirect target: {ssrf_err}",
                         "logs": None,
                     }
-                # Do NOT forward GitHub Authorization header to signed blob storage redirects.
+                # Never forward GitHub Authorization header to signed blob storage redirects.
                 resp = await client.get(redirect_url)
 
             if resp.status_code >= 400:
                 return {
                     "configured": True,
                     "status_code": resp.status_code,
+                    "rate_limit": _extract_rate_limit(resp.headers),
                     "error": mask_sensitive_log_data(resp.text[:400]),
                     "logs": None,
                 }
 
-            raw_logs = resp.text[:250_000]
+            raw_logs = resp.text[:_MAX_LOG_BYTES]
+            truncated = len(resp.text) > _MAX_LOG_BYTES
             masked_logs = mask_sensitive_log_data(raw_logs)
             payload: dict[str, Any] = {
                 "configured": True,
                 "status_code": resp.status_code,
                 "job_id": int(job_id),
+                "truncated": truncated,
                 "secrets_redacted": masked_logs != raw_logs,
                 "logs": masked_logs,
                 "error": None,
             }
             if analyze:
-                payload["analysis"] = analyze_ci_logs(raw_logs, job_name=job_name)
+                payload["analysis"] = analyze_ci_logs(
+                    raw_logs, workflow_name=workflow_name, job_name=job_name
+                )
             return payload
 
     def prepare_pull_request_proposal(

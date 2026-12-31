@@ -65,6 +65,10 @@ class DeploymentValidateRequest(BaseModel):
     oauth_redirect_urls: list[str] | None = None
     provider: str | None = None
     provider_config_content: str | None = Field(default=None, max_length=100_000)
+    runtime: str | None = Field(default=None, max_length=40)
+    runtime_version: str | None = Field(default=None, max_length=40)
+    database_url: str | None = Field(default=None, max_length=1000)
+    ports: list[int | str] | None = None
 
 
 class RollbackPrepareRequest(BaseModel):
@@ -91,6 +95,8 @@ class BrowserAuthConfigRequest(BaseModel):
     password_selector: str = Field(min_length=1, max_length=200)
     submit_selector: str = Field(min_length=1, max_length=200)
     success_selector: str | None = Field(default=None, max_length=200)
+    logout_selector: str | None = Field(default=None, max_length=200)
+    protected_url: str | None = Field(default=None, max_length=500)
     username: str = Field(min_length=1, max_length=256)
     password: str = Field(min_length=1, max_length=512)
 
@@ -100,8 +106,13 @@ class BrowserTestRequest(BaseModel):
     target_url: str = Field(min_length=1, max_length=500)
     timeout_seconds: int = Field(default=20, ge=1, le=60)
     check_links: bool = True
+    crawl_depth: int = Field(default=1, ge=1, le=3)
+    max_pages: int = Field(default=25, ge=1, le=25)
+    same_origin_only: bool = True
+    viewport: Literal["desktop", "mobile"] = "desktop"
     screenshot_name: str | None = Field(default=None, max_length=160)
     baseline_screenshot: str | None = Field(default=None, max_length=160)
+    diff_output_name: str | None = Field(default=None, max_length=160)
     auth_config: BrowserAuthConfigRequest | None = None
 
 
@@ -264,6 +275,10 @@ def validate_deployment_preflight(
         oauth_redirect_urls=payload.oauth_redirect_urls,
         provider=payload.provider,
         provider_config_content=payload.provider_config_content,
+        runtime=payload.runtime,
+        runtime_version=payload.runtime_version,
+        database_url=payload.database_url,
+        ports=payload.ports,
     )
 
 
@@ -290,6 +305,29 @@ def get_deployment_history(
     }
 
 
+@router.post("/rollback/preview", response_model=dict)
+def preview_rollback(
+    payload: RollbackPrepareRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    project = get_accessible_project(db, payload.project_id, current_user)
+    rows = (
+        db.query(Deployment)
+        .filter(Deployment.project_id == project.id)
+        .order_by(Deployment.created_at.desc())
+        .limit(100)
+        .all()
+    )
+    history = [_serialize_deployment_row(row) for row in rows]
+    return get_devops_service().preview_rollback(
+        project.id,
+        target_revision=payload.target_revision,
+        environment=payload.environment,
+        history=history,
+    )
+
+
 @router.post("/rollback/prepare", response_model=DevOpsActionProposal)
 def prepare_rollback(
     payload: RollbackPrepareRequest,
@@ -311,7 +349,7 @@ def prepare_rollback(
         project.id,
         target_revision=payload.target_revision,
         environment=payload.environment,
-        history=history if history else None,
+        history=[item for item in history if item["environment"].lower() == payload.environment.lower()],
     )
     if not rollback_check["valid"]:
         raise HTTPException(
@@ -437,18 +475,30 @@ def execute_deployment_gate(
     )
 
     action = "rollback" if deployment.provider == "rollback" else "deploy"
+    expected_prefix = f"{action}:{deployment.environment}" if action == "rollback" else f"deploy:{deployment.provider}:{deployment.environment}"
+    approval_details = (approval.details or {}) if approval else {}
     gate = get_devops_service().evaluate_execution_gate(
         project.id,
         action,
         deployment.environment,
         approval_status=approval.status if approval else None,
         approved_by=approval.approved_by if approval else None,
+        approval_project_id=approval.project_id if approval else None,
+        expected_action_prefix=expected_prefix,
+        approval_action_type=approval.action_type if approval else None,
+        expires_at=approval_details.get("expires_at"),
+        consumed=bool(approval_details.get("consumed", False)),
     )
     if not gate["allowed"]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=gate["reason"],
         )
+
+    # Mark approval consumed to prevent replay on subsequent executions.
+    if approval is not None and gate.get("requires_approval"):
+        approval.details = {**approval_details, "consumed": True, "consumed_at": datetime.now(UTC).isoformat()}
+        db.commit()
 
     _record_audit(
         db,
@@ -489,9 +539,14 @@ async def run_browser_automation_test(
         payload.target_url,
         timeout_seconds=payload.timeout_seconds,
         check_links=payload.check_links,
+        crawl_depth=payload.crawl_depth,
+        max_pages=payload.max_pages,
+        same_origin_only=payload.same_origin_only,
+        viewport=payload.viewport,
         auth_config=auth_dict,
         screenshot_name=payload.screenshot_name,
         baseline_screenshot=payload.baseline_screenshot,
+        diff_output_name=payload.diff_output_name,
         screenshot_dir=screenshot_dir,
     )
     _record_audit(

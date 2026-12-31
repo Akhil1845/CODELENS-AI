@@ -32,10 +32,12 @@ class GitHubRunsRequest(GitHubRepoRequest):
     workflow_id: int | str | None = None
     branch: str | None = Field(default=None, max_length=120)
     status: str | None = Field(default=None, max_length=40)
+    page: int = Field(default=1, ge=1, le=100)
     per_page: int = Field(default=20, ge=1, le=50)
 
 
 class GitHubJobLogsRequest(GitHubRepoRequest):
+    workflow_name: str | None = Field(default=None, max_length=200)
     job_name: str | None = Field(default=None, max_length=200)
     analyze: bool = True
 
@@ -43,7 +45,9 @@ class GitHubJobLogsRequest(GitHubRepoRequest):
 class LogAnalysisRequest(BaseModel):
     project_id: str
     log_text: str = Field(min_length=1, max_length=250_000)
+    workflow_name: str | None = Field(default=None, max_length=200)
     job_name: str | None = Field(default=None, max_length=200)
+    step_name: str | None = Field(default=None, max_length=200)
 
 
 @router.post("/inspect", response_model=dict)
@@ -109,6 +113,7 @@ async def list_github_workflow_runs(
         workflow_id=payload.workflow_id,
         branch=payload.branch,
         status=payload.status,
+        page=payload.page,
         per_page=payload.per_page,
     )
     return {"project_id": project.id, **result}
@@ -142,6 +147,7 @@ async def fetch_github_job_logs(
         payload.owner,
         payload.repo,
         job_id,
+        workflow_name=payload.workflow_name,
         job_name=payload.job_name,
         analyze=payload.analyze,
     )
@@ -157,6 +163,8 @@ def analyze_ci_build_logs(
     project = get_accessible_project(db, payload.project_id, current_user)
     analysis = get_devops_service().analyze_build_logs(
         payload.log_text,
+        workflow_name=payload.workflow_name,
         job_name=payload.job_name,
+        step_name=payload.step_name,
     )
     return {"project_id": project.id, **analysis}

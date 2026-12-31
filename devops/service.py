@@ -37,6 +37,8 @@ from devops.git.inspector import inspect_local_git_repo
 from devops.github.client import GitHubClient
 from devops.health.checker import probe_http_health
 from devops.rollback.manager import (
+    build_rollback_preview,
+    compute_approval_expiry,
     evaluate_approval_gate,
     prepare_rollback_proposal,
     validate_deployment_history,
@@ -153,6 +155,10 @@ class DevOpsService:
         oauth_redirect_urls: list[str] | None = None,
         provider: str | None = None,
         provider_config_content: str | None = None,
+        runtime: str | None = None,
+        runtime_version: str | None = None,
+        database_url: str | None = None,
+        ports: list[int | str] | None = None,
     ) -> dict[str, Any]:
         pid = validate_project_id(project_id)
         report = validate_deployment_config(
@@ -164,12 +170,35 @@ class DevOpsService:
             oauth_redirect_urls=oauth_redirect_urls,
             provider=provider,
             provider_config_content=provider_config_content,
+            runtime=runtime,
+            runtime_version=runtime_version,
+            database_url=database_url,
+            ports=ports,
         )
         return {"project_id": pid, **report}
 
     def validate_history(self, project_id: str, history: list[dict[str, Any]]) -> dict[str, Any]:
         pid = validate_project_id(project_id)
         return {"project_id": pid, **validate_deployment_history(history)}
+
+    def preview_rollback(
+        self,
+        project_id: str,
+        *,
+        target_revision: str,
+        environment: str,
+        history: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        pid = validate_project_id(project_id)
+        return build_rollback_preview(
+            pid,
+            target_revision=target_revision,
+            environment=environment,
+            history=history,
+        )
+
+    def approval_expiry(self, ttl_minutes: int = 60) -> str:
+        return compute_approval_expiry(ttl_minutes)
 
     def evaluate_execution_gate(
         self,
@@ -179,6 +208,11 @@ class DevOpsService:
         *,
         approval_status: str | None = None,
         approved_by: str | None = None,
+        approval_project_id: str | None = None,
+        expected_action_prefix: str | None = None,
+        approval_action_type: str | None = None,
+        expires_at: str | None = None,
+        consumed: bool = False,
     ) -> dict[str, Any]:
         pid = validate_project_id(project_id)
         return {
@@ -188,6 +222,12 @@ class DevOpsService:
                 environment,
                 approval_status=approval_status,
                 approved_by=approved_by,
+                project_id=pid,
+                approval_project_id=approval_project_id,
+                expected_action_prefix=expected_action_prefix,
+                approval_action_type=approval_action_type,
+                expires_at=expires_at,
+                consumed=consumed,
             ),
         }
 
@@ -272,9 +312,16 @@ class DevOpsService:
         self,
         log_text: str,
         *,
+        workflow_name: str | None = None,
         job_name: str | None = None,
+        step_name: str | None = None,
     ) -> dict[str, Any]:
-        return analyze_ci_logs(log_text, job_name=job_name)
+        return analyze_ci_logs(
+            log_text,
+            workflow_name=workflow_name,
+            job_name=job_name,
+            step_name=step_name,
+        )
 
     def mask_logs(self, log_text: str) -> str:
         return mask_sensitive_log_data(log_text)
@@ -288,18 +335,28 @@ class DevOpsService:
         *,
         timeout_seconds: int = 20,
         check_links: bool = True,
+        crawl_depth: int = 1,
+        max_pages: int = 25,
+        same_origin_only: bool = True,
+        viewport: str = "desktop",
         auth_config: dict[str, Any] | None = None,
         screenshot_name: str | None = None,
         baseline_screenshot: str | None = None,
+        diff_output_name: str | None = None,
         screenshot_dir: Path | str | None = None,
     ) -> dict[str, Any]:
         return await run_browser_checks(
             target_url,
             timeout_seconds=timeout_seconds,
             check_links=check_links,
+            crawl_depth=crawl_depth,
+            max_pages=max_pages,
+            same_origin_only=same_origin_only,
+            viewport=viewport,
             auth_config=auth_config,
             screenshot_name=screenshot_name,
             baseline_screenshot=baseline_screenshot,
+            diff_output_name=diff_output_name,
             screenshot_dir=screenshot_dir,
         )
 

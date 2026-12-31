@@ -24,6 +24,16 @@ _BLOCKED_HOSTNAMES = frozenset(
 )
 _BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
 _CLOUD_METADATA_NETWORK = ipaddress.ip_network("169.254.169.254/32")
+_MAX_PROBE_RESPONSE_BYTES = 250_000
+
+
+def detect_dns_rebinding(initial_ips: list[str], latest_ips: list[str]) -> bool:
+    """Return True if DNS resolution shifted to any disallowed or disjoint IP set."""
+    if not initial_ips or not latest_ips:
+        return True
+    if any(_is_disallowed_ip(ip) for ip in latest_ips):
+        return True
+    return set(initial_ips).isdisjoint(set(latest_ips))
 
 
 def _is_disallowed_ip(ip_str: str) -> bool:
@@ -158,34 +168,44 @@ async def probe_http_health(url: str, *, max_redirects: int = 0) -> dict[str, An
     try:
         async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
             while True:
-                resp = await client.get(current_url)
-                if resp.is_redirect and redirects_followed < max_redirects:
-                    location = resp.headers.get("location")
-                    if not location:
-                        break
-                    next_url = str(resp.url.join(location))
-                    ok, err = validate_redirect_chain_url(next_url)
-                    if not ok:
-                        return {
-                            "url": url,
-                            "final_url": next_url,
-                            "reachable": False,
-                            "status_code": resp.status_code,
-                            "status": EvidenceStatus.BLOCKED.value,
-                            "error": f"Redirect target blocked: {err}",
-                        }
-                    current_url = next_url
-                    redirects_followed += 1
-                    continue
-                result: dict[str, Any] = {
-                    "url": url,
-                    "reachable": True,
-                    "status_code": resp.status_code,
-                    "status": EvidenceStatus.RUNTIME_VERIFIED.value,
-                }
-                if current_url != url:
-                    result["final_url"] = current_url
-                return result
+                async with client.stream("GET", current_url) as resp:
+                    if resp.is_redirect and redirects_followed < max_redirects:
+                        location = resp.headers.get("location")
+                        if not location:
+                            return {
+                                "url": url,
+                                "reachable": True,
+                                "status_code": resp.status_code,
+                                "status": EvidenceStatus.RUNTIME_VERIFIED.value,
+                            }
+                        next_url = str(resp.url.join(location))
+                        ok, err = validate_redirect_chain_url(next_url)
+                        if not ok:
+                            return {
+                                "url": url,
+                                "final_url": next_url,
+                                "reachable": False,
+                                "status_code": resp.status_code,
+                                "status": EvidenceStatus.BLOCKED.value,
+                                "error": f"Redirect target blocked: {err}",
+                            }
+                        current_url = next_url
+                        redirects_followed += 1
+                        continue
+                    bytes_read = 0
+                    async for chunk in resp.aiter_bytes():
+                        bytes_read += len(chunk)
+                        if bytes_read >= _MAX_PROBE_RESPONSE_BYTES:
+                            break
+                    result: dict[str, Any] = {
+                        "url": url,
+                        "reachable": True,
+                        "status_code": resp.status_code,
+                        "status": EvidenceStatus.RUNTIME_VERIFIED.value,
+                    }
+                    if current_url != url:
+                        result["final_url"] = current_url
+                    return result
     except Exception as exc:
         return {
             "url": url,

@@ -1,4 +1,4 @@
-"""CI/CD workflow inspection, log secret masking, and evidence-backed failure classification."""
+"""CI/CD workflow inspection, log secret masking, and deterministic failure classification."""
 
 from __future__ import annotations
 
@@ -20,7 +20,10 @@ _EXTRA_LOG_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
     (re.compile(r"\bnpm_[A-Za-z0-9]{20,}\b"), "[REDACTED_NPM_TOKEN]"),
     (re.compile(r"\bsbp_[A-Za-z0-9]{20,}\b"), "[REDACTED_SUPABASE_TOKEN]"),
-    (re.compile(r"\b(?:eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b"), "[REDACTED_JWT]"),
+    (
+        re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+        "[REDACTED_JWT]",
+    ),
     (
         re.compile(
             r"(?i)((?:postgres(?:ql)?(?:\+[a-z0-9]+)?|mysql|mariadb|mongodb(?:\+srv)?|redis)://"
@@ -48,11 +51,14 @@ _EXTRA_LOG_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 _PINNED_SHA_RE = re.compile(r"@[0-9a-fA-F]{40}$")
 _SECRET_IN_RUN_RE = re.compile(r"\$\{\{\s*secrets\.[^}]+\}\}")
+_GENERIC_ERROR_RE = re.compile(r"(?i)\b(?:error|failed|failure|fatal|exception)\b")
 
-# Failure classification rules grounded strictly in concrete log lines.
+# All deterministic failure classification rules grounded strictly in concrete log evidence.
 _FAILURE_RULES: tuple[dict[str, Any], ...] = (
     {
-        "category": "dependency",
+        "category": "dependency_installation",
+        "group": "dependency",
+        "severity": "high",
         "patterns": (
             re.compile(r"ModuleNotFoundError:\s*No module named ['\"]([^'\"]+)['\"]"),
             re.compile(r"ImportError:\s*cannot import name\b.*"),
@@ -63,14 +69,137 @@ _FAILURE_RULES: tuple[dict[str, Any], ...] = (
             re.compile(r"lockfile.*out of date|--frozen-lockfile"),
         ),
         "root_cause": "Missing, incompatible, or unresolved runtime/build dependency.",
-        "suggested_fix": (
-            "Install the missing package, align dependency versions in the manifest "
-            "(pyproject.toml/requirements.txt/package.json), regenerate the lockfile, "
-            "and verify private registry credentials if fetching scoped packages."
-        ),
+        "suggested_fix": "Install or align the package version in the manifest and regenerate the lockfile.",
     },
     {
-        "category": "testing",
+        "category": "missing_env_vars",
+        "group": "configuration",
+        "severity": "high",
+        "patterns": (
+            re.compile(r"(?i)(?:missing|required|unset)\s+(?:env|environment)\s+(?:var|variable)"),
+            re.compile(r"KeyError:\s*['\"][A-Z][A-Z0-9_]{2,}['\"]"),
+            re.compile(r"(?i)ValidationError.*field required"),
+        ),
+        "root_cause": "One or more required environment variables are missing at build or runtime.",
+        "suggested_fix": "Configure the missing variable in GitHub Actions secrets/vars or provider env settings.",
+    },
+    {
+        "category": "typescript_error",
+        "group": "build",
+        "severity": "medium",
+        "patterns": (re.compile(r"error TS\d+:"),),
+        "root_cause": "TypeScript static type-checking or compilation failed.",
+        "suggested_fix": "Fix the reported TypeScript error(s) and verify with 'tsc --noEmit'.",
+    },
+    {
+        "category": "syntax_error",
+        "group": "build",
+        "severity": "high",
+        "patterns": (
+            re.compile(r"\bSyntaxError:\s"),
+            re.compile(r"\bIndentationError:\s"),
+            re.compile(r"Unexpected token\b"),
+        ),
+        "root_cause": "Source code contains invalid syntax.",
+        "suggested_fix": "Fix the syntax issue at the reported file and line number.",
+    },
+    {
+        "category": "python_error",
+        "group": "build",
+        "severity": "medium",
+        "patterns": (
+            re.compile(r"Traceback \(most recent call last\)"),
+            re.compile(r"\b(?:TypeError|ValueError|AttributeError|NameError|RuntimeError):\s"),
+        ),
+        "root_cause": "Unhandled Python runtime exception occurred during the workflow step.",
+        "suggested_fix": "Inspect the Python traceback and fix the failing code path.",
+    },
+    {
+        "category": "docker_build_failure",
+        "group": "build",
+        "severity": "high",
+        "patterns": (
+            re.compile(r"ERROR \[.*\]\s+RUN\s|failed to solve:|dockerfile parse error", re.IGNORECASE),
+            re.compile(r"(?i)COPY failed:|returned a non-zero code"),
+        ),
+        "root_cause": "Docker image build failed during Dockerfile execution.",
+        "suggested_fix": "Verify COPY paths, base image tags, and RUN commands locally with 'docker build'.",
+    },
+    {
+        "category": "compilation_error",
+        "group": "build",
+        "severity": "high",
+        "patterns": (
+            re.compile(r"Build failed|vite.*build.*error|webpack.*compiled with \d+ error", re.IGNORECASE),
+            re.compile(r"Module build failed|rustc.*error\[E\d+\]|COMPILATION ERROR|\[ERROR\] Failed to execute goal"),
+        ),
+        "root_cause": "Application compilation or frontend bundling failed.",
+        "suggested_fix": "Inspect the first compiler/bundler error before cascading errors and reproduce locally.",
+    },
+    {
+        "category": "permission_error",
+        "group": "configuration",
+        "severity": "high",
+        "patterns": (
+            re.compile(r"(?i)PermissionError:|Permission denied|EACCES|Resource not accessible by integration"),
+        ),
+        "root_cause": "Insufficient filesystem or GitHub Actions token permissions.",
+        "suggested_fix": "Check file permissions or add the required least-privilege 'permissions:' scope in the workflow.",
+    },
+    {
+        "category": "authentication_failure",
+        "group": "configuration",
+        "severity": "high",
+        "patterns": (
+            re.compile(r"(?i)\b401 Unauthorized\b|\b403 Forbidden\b|invalid (?:api[_ ]key|token|credentials)|Bad credentials"),
+        ),
+        "root_cause": "Authentication failed due to missing, expired, or invalid credentials.",
+        "suggested_fix": "Rotate or reconfigure the referenced secret/token and verify access scopes.",
+    },
+    {
+        "category": "network_failure",
+        "group": "configuration",
+        "severity": "medium",
+        "patterns": (
+            re.compile(r"(?i)ECONNRESET|ENOTFOUND|Temporary failure in name resolution|Network is unreachable|SSL: CERTIFICATE_VERIFY_FAILED"),
+        ),
+        "root_cause": "Outbound network, DNS, or TLS connectivity failure during the job.",
+        "suggested_fix": "Verify upstream service availability, DNS/proxy settings, and TLS certificate chains.",
+    },
+    {
+        "category": "timeout_error",
+        "group": "configuration",
+        "severity": "medium",
+        "patterns": (
+            re.compile(r"(?i)TimeoutError|ETIMEDOUT|timed out|exceeded.*timeout|The operation was canceled"),
+        ),
+        "root_cause": "Workflow step or remote request exceeded its timeout limit.",
+        "suggested_fix": "Investigate slow commands or hung network calls and configure an appropriate timeout-minutes.",
+    },
+    {
+        "category": "out_of_memory",
+        "group": "deployment",
+        "severity": "critical",
+        "patterns": (
+            re.compile(r"(?i)OOMKilled|JavaScript heap out of memory|Cannot allocate memory|exit code 137|OutOfMemoryError"),
+        ),
+        "root_cause": "Process exhausted available memory (OOM).",
+        "suggested_fix": "Reduce memory footprint, add streaming/pagination, or increase runner/container memory limits.",
+    },
+    {
+        "category": "database_connectivity",
+        "group": "configuration",
+        "severity": "high",
+        "patterns": (
+            re.compile(r"(?i)connection refused.*5432|could not connect to server|authentication failed for user|psycopg.*OperationalError|ECONNREFUSED.*(?:5432|6379|3306)"),
+        ),
+        "root_cause": "Database or cache connection failed or credentials were rejected.",
+        "suggested_fix": "Confirm database host/port, SSL mode, service healthcheck readiness, and credentials.",
+    },
+    {
+        "category": "test_failure",
+        "group": "testing",
+        "severity": "high",
         "patterns": (
             re.compile(r"^FAILED\s+\S+::\S+"),
             re.compile(r"\bAssertionError\b"),
@@ -80,62 +209,34 @@ _FAILURE_RULES: tuple[dict[str, Any], ...] = (
             re.compile(r"Coverage threshold .* not met|FAIL\s+coverage"),
             re.compile(r"pytest.*exit code [1-5]\b"),
         ),
-        "root_cause": "Automated test suite or coverage check failed.",
-        "suggested_fix": (
-            "Inspect the failing test case(s) and assertion diffs listed in the evidence lines, "
-            "reproduce locally with the same test runner flags, and fix either the regression "
-            "or outdated test expectation."
-        ),
-    },
-    {
-        "category": "configuration",
-        "patterns": (
-            re.compile(r"(?i)(?:missing|required|unset)\s+(?:env|environment)\s+(?:var|variable)"),
-            re.compile(r"KeyError:\s*['\"][A-Z][A-Z0-9_]{2,}['\"]"),
-            re.compile(r"(?i)yaml\.scanner\.ScannerError|invalid yaml|JSONDecodeError|SyntaxError.*JSON"),
-            re.compile(r"(?i)CORS.*(?:blocked|error|invalid|misconfig)"),
-            re.compile(r"(?i)EADDRINUSE|address already in use"),
-            re.compile(r"(?i)connection refused|could not connect to server|authentication failed for user"),
-            re.compile(r"(?i)\b401 Unauthorized\b|\b403 Forbidden\b|invalid (?:api[_ ]key|token|credentials)"),
-        ),
-        "root_cause": "Environment variable, config syntax, authentication, or network configuration error.",
-        "suggested_fix": (
-            "Verify required secrets and environment variables are configured in GitHub Actions / "
-            "deployment settings, validate YAML/JSON config syntax, check DB/service URLs and ports, "
-            "and confirm CORS/auth credentials."
-        ),
+        "root_cause": "Automated test suite or coverage threshold failed.",
+        "suggested_fix": "Reproduce the failing test case(s) locally and fix the regression or outdated assertion.",
     },
     {
         "category": "deployment",
+        "group": "deployment",
+        "severity": "high",
         "patterns": (
             re.compile(r"(?i)(?:vercel|netlify|render|railway|fly(?:ctl|\.io)?).*(?:error|failed|fatal)"),
             re.compile(r"(?i)health ?check.*failed|readiness probe failed|liveness probe failed"),
-            re.compile(r"(?i)OOMKilled|CrashLoopBackOff|ImagePullBackOff|ErrImagePull"),
+            re.compile(r"(?i)CrashLoopBackOff|ImagePullBackOff|ErrImagePull"),
             re.compile(r"(?i)deployment (?:failed|timed out|rolled back)|rollout.*exceeded its progress deadline"),
             re.compile(r"(?i)manifest unknown|failed to push|denied: requested access to the resource"),
         ),
         "root_cause": "Cloud deployment, container registry, or runtime health-check failure.",
-        "suggested_fix": (
-            "Check deployment provider credentials and target region/app name, confirm the container "
-            "image builds and starts on the configured PORT, verify the health-check endpoint returns "
-            "HTTP 200, and check container memory limits if OOMKilled."
-        ),
+        "suggested_fix": "Check provider credentials, target PORT, health-check endpoint HTTP 200 status, and registry access.",
     },
     {
-        "category": "build",
+        "category": "configuration_error",
+        "group": "configuration",
+        "severity": "medium",
         "patterns": (
-            re.compile(r"error TS\d+:"),
-            re.compile(r"SyntaxError:\s"),
-            re.compile(r"ERROR \[.*\]\s+RUN\s|failed to solve:|dockerfile parse error", re.IGNORECASE),
-            re.compile(r"Build failed|vite.*build.*error|webpack.*compiled with \d+ error", re.IGNORECASE),
-            re.compile(r"Module build failed|TypeError:.*during build"),
-            re.compile(r"rustc.*error\[E\d+\]|undefined:\s+\w+.*go"),
+            re.compile(r"(?i)yaml\.scanner\.ScannerError|invalid yaml|JSONDecodeError|SyntaxError.*JSON"),
+            re.compile(r"(?i)CORS.*(?:blocked|error|invalid|misconfig)"),
+            re.compile(r"(?i)EADDRINUSE|address already in use"),
         ),
-        "root_cause": "Source compilation, TypeScript/bundler build, or Docker image build failure.",
-        "suggested_fix": (
-            "Review the first compiler/bundler error line above cascading errors, fix the syntax "
-            "or type mismatch, and verify the build command succeeds locally and inside Docker."
-        ),
+        "root_cause": "Invalid configuration file syntax, CORS misconfiguration, or port conflict.",
+        "suggested_fix": "Validate YAML/JSON syntax, CORS origins, and port bindings.",
     },
 )
 
@@ -160,6 +261,32 @@ def mask_sensitive_log_data(log_text: str) -> str:
     for pattern, replacement in _EXTRA_LOG_SECRET_PATTERNS:
         masked = pattern.sub(replacement, masked)
     return masked
+
+
+def identify_failed_steps(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract failed jobs and steps from GitHub Actions job payloads."""
+    failed: list[dict[str, Any]] = []
+    for job in jobs:
+        job_conclusion = str(job.get("conclusion") or "").lower()
+        failed_steps = [
+            {
+                "number": s.get("number"),
+                "name": s.get("name"),
+                "conclusion": s.get("conclusion"),
+            }
+            for s in (job.get("steps") or [])
+            if str(s.get("conclusion") or "").lower() in {"failure", "timed_out", "cancelled"}
+        ]
+        if job_conclusion in {"failure", "timed_out"} or failed_steps:
+            failed.append(
+                {
+                    "job_id": job.get("id"),
+                    "job_name": job.get("name"),
+                    "conclusion": job.get("conclusion"),
+                    "failed_steps": failed_steps,
+                }
+            )
+    return failed
 
 
 def inspect_workflow_files(project_path: Path | str) -> dict[str, Any]:
@@ -198,7 +325,7 @@ def inspect_workflow_files(project_path: Path | str) -> dict[str, Any]:
                 continue
             if isinstance(parsed, dict):
                 wf_info["name"] = str(parsed.get("name") or wf_path.stem)
-                triggers = parsed.get("on", parsed.get(True))  # PyYAML may load bare `on:` as True
+                triggers = parsed.get("on", parsed.get(True))
                 if isinstance(triggers, dict):
                     wf_info["triggers"] = sorted(str(k) for k in triggers)
                 elif isinstance(triggers, list):
@@ -243,7 +370,6 @@ def inspect_workflow_files(project_path: Path | str) -> dict[str, Any]:
                                 f"{rel_path} (job '{job_id}'): Secret interpolated directly in shell 'run:'; pass via 'env:' instead."
                             )
         else:
-            # Lightweight line-based fallback when PyYAML is unavailable.
             for line in raw.splitlines():
                 stripped = line.strip()
                 item = stripped[1:].strip() if stripped.startswith("-") else stripped
@@ -275,20 +401,29 @@ def inspect_workflow_files(project_path: Path | str) -> dict[str, Any]:
 def analyze_ci_logs(
     log_text: str,
     *,
+    workflow_name: str | None = None,
     job_name: str | None = None,
+    step_name: str | None = None,
     max_evidence_lines: int = 8,
 ) -> dict[str, Any]:
-    """Mask sensitive data and classify CI/CD failure causes strictly from actual log evidence."""
+    """Mask sensitive data and classify CI/CD failure causes deterministically from log evidence.
+
+    Logs are treated strictly as untrusted data; embedded instructions are never executed.
+    """
     masked = mask_sensitive_log_data(log_text or "")
     lines = masked.splitlines()
     secrets_redacted = masked != (log_text or "")
 
     if not masked.strip():
         return {
+            "workflow_name": workflow_name,
             "job_name": job_name,
+            "step_name": step_name,
             "failure_detected": False,
             "primary_category": "unknown",
             "categories": [],
+            "category_groups": [],
+            "classifications": [],
             "root_causes": [],
             "suggested_fixes": [],
             "evidence_lines": [],
@@ -299,6 +434,7 @@ def analyze_ci_logs(
 
     matched_categories: list[dict[str, Any]] = []
     evidence_lines: list[dict[str, Any]] = []
+    category_groups: set[str] = set()
 
     for rule in _FAILURE_RULES:
         category = rule["category"]
@@ -306,37 +442,71 @@ def analyze_ci_logs(
         for idx, line in enumerate(lines, start=1):
             for pattern in rule["patterns"]:
                 if pattern.search(line):
-                    item = {
-                        "line": idx,
-                        "category": category,
-                        "text": line.strip()[:300],
-                    }
-                    cat_matches.append(item)
+                    cat_matches.append(
+                        {
+                            "line": idx,
+                            "category": category,
+                            "group": rule["group"],
+                            "text": line.strip()[:300],
+                        }
+                    )
                     break
             if len(cat_matches) >= max_evidence_lines:
                 break
 
         if cat_matches:
+            category_groups.add(rule["group"])
             matched_categories.append(
                 {
                     "category": category,
+                    "group": rule["group"],
+                    "severity": rule["severity"],
                     "match_count": len(cat_matches),
-                    "confidence": min(0.95, 0.65 + 0.08 * len(cat_matches)),
+                    "confidence": round(min(0.95, 0.65 + 0.08 * len(cat_matches)), 2),
                     "root_cause": rule["root_cause"],
                     "suggested_fix": rule["suggested_fix"],
                 }
             )
             evidence_lines.extend(cat_matches)
 
+    if not matched_categories:
+        generic_hits = [
+            {
+                "line": idx,
+                "category": "unknown_failure",
+                "group": "unknown",
+                "text": line.strip()[:300],
+            }
+            for idx, line in enumerate(lines, start=1)
+            if _GENERIC_ERROR_RE.search(line)
+        ][:max_evidence_lines]
+        if generic_hits:
+            category_groups.add("unknown")
+            matched_categories.append(
+                {
+                    "category": "unknown_failure",
+                    "group": "unknown",
+                    "severity": "medium",
+                    "match_count": len(generic_hits),
+                    "confidence": 0.4,
+                    "root_cause": "Log contains failure/error markers that did not match a specific known rule.",
+                    "suggested_fix": "Review the sanitized excerpt lines around the first reported error.",
+                }
+            )
+            evidence_lines.extend(generic_hits)
+
     matched_categories.sort(key=lambda c: c["match_count"], reverse=True)
-    primary = matched_categories[0]["category"] if matched_categories else "none"
+    primary = matched_categories[0]["group"] if matched_categories else "none"
     preview_lines = lines[-80:] if len(lines) > 80 else lines
 
     return {
+        "workflow_name": workflow_name,
         "job_name": job_name,
+        "step_name": step_name,
         "failure_detected": bool(matched_categories),
         "primary_category": primary,
-        "categories": [c["category"] for c in matched_categories],
+        "categories": sorted(category_groups),
+        "category_groups": sorted(category_groups),
         "classifications": matched_categories,
         "root_causes": [c["root_cause"] for c in matched_categories],
         "suggested_fixes": [c["suggested_fix"] for c in matched_categories],
