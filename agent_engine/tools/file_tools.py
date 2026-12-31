@@ -52,6 +52,11 @@ def list_project_files(
     for path in sorted(root.glob(pattern)):
         if not path.is_file():
             continue
+        try:
+            resolved = path.resolve()
+            resolved.relative_to(root)
+        except ValueError:
+            continue
         rel = path.relative_to(root)
         if any(part in _SKIP_DIRS for part in rel.parts):
             continue
