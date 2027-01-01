@@ -43,8 +43,8 @@ def _build_test_client(tmp_path: Path) -> TestClient:
     return TestClient(app)
 
 
-def test_all_18_sqlalchemy_models_exported() -> None:
-    assert len(orm_models) == 18
+def test_all_sqlalchemy_models_exported() -> None:
+    assert len(orm_models) == 19
 
 
 def test_health_and_project_crud_and_safe_zip_upload(tmp_path: Path) -> None:
