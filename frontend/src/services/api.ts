@@ -228,17 +228,23 @@ export interface SseMessage {
 }
 
 export function parseSseMessages(buffer: string): { messages: SseMessage[]; rest: string } {
-  const blocks = buffer.split("\n\n");
+  const normalized = buffer.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const blocks = normalized.split("\n\n");
   const rest = blocks.pop() ?? "";
   const messages: SseMessage[] = [];
   for (const block of blocks) {
     let event = "message";
     const dataLines: string[] = [];
     for (const line of block.split("\n")) {
-      if (line.startsWith("event: ")) event = line.slice(7).trim();
-      else if (line.startsWith("data: ")) dataLines.push(line.slice(6));
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
     }
-    if (dataLines.length > 0) messages.push({ event, data: JSON.parse(dataLines.join("\n")) });
+    if (dataLines.length === 0) continue;
+    try {
+      messages.push({ event, data: JSON.parse(dataLines.join("\n")) });
+    } catch {
+      // Skip malformed SSE payloads rather than breaking the whole stream.
+    }
   }
   return { messages, rest };
 }
