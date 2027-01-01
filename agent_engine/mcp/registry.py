@@ -99,4 +99,7 @@ class McpToolRegistry:
 
 @lru_cache(maxsize=1)
 def get_mcp_registry() -> McpToolRegistry:
-    return McpToolRegistry()
+    """Process-wide registry preloaded from MCP_SERVERS_JSON / MCP_SERVERS_FILE."""
+    from agent_engine.mcp.config import load_mcp_server_configs
+
+    return McpToolRegistry(load_mcp_server_configs())

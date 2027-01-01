@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent_engine.custom_agents.schema import CustomAgentDefinition
+from agent_engine.mcp.models import McpServerConfig
 from shared.enums import AgentStatus, EvidenceStatus, ProjectSourceType, UserRole
 from shared.schemas import (
     Citation,
@@ -190,6 +191,17 @@ class CustomAgentResponse(BaseModel):
     updated_at: str | None = None
 
 
+class McpServerUpsertRequest(BaseModel):
+    """Register an MCP server config at runtime (in-memory; env/file config is durable)."""
+
+    config: McpServerConfig
+
+
+class McpToolCallRequest(BaseModel):
+    tool_name: str = Field(min_length=1, max_length=200)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+
+
 class CustomAgentRunRequest(BaseModel):
     """Execute a persisted custom agent through the central orchestrator."""
 
@@ -269,6 +281,8 @@ __all__ = [
     "CustomAgentResponse",
     "CustomAgentRunRequest",
     "CustomAgentUpsertRequest",
+    "McpServerUpsertRequest",
+    "McpToolCallRequest",
     "DebugTraceRequest",
     "DebugTraceResponse",
     "DeploymentHealthRequest",

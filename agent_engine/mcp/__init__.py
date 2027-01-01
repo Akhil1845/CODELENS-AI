@@ -1,5 +1,6 @@
 """Live stdio and HTTP+SSE Model Context Protocol (MCP) clients and registry."""
 
+from agent_engine.mcp.config import load_mcp_server_configs
 from agent_engine.mcp.models import (
     McpCallResult,
     McpError,
@@ -25,4 +26,5 @@ __all__ = [
     "SseMcpClient",
     "StdioMcpClient",
     "get_mcp_registry",
+    "load_mcp_server_configs",
 ]

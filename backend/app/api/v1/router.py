@@ -15,6 +15,7 @@ from backend.app.api.v1.endpoints import (
     imports,
     intelligence,
     knowledge,
+    mcp,
     projects,
     reports,
     security,
@@ -33,6 +34,7 @@ api_v1_router.include_router(knowledge.router)
 api_v1_router.include_router(chat.router)
 api_v1_router.include_router(agents.router)
 api_v1_router.include_router(custom_agents.router)
+api_v1_router.include_router(mcp.router)
 api_v1_router.include_router(code.router)
 api_v1_router.include_router(debugging.router)
 api_v1_router.include_router(security.router)
