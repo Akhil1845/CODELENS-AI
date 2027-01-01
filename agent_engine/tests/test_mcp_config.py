@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from agent_engine.mcp.config import load_mcp_server_configs
 from shared.exceptions import ValidationError
@@ -83,7 +84,7 @@ def test_non_list_payload_rejected() -> None:
 
 def test_invalid_server_config_rejected() -> None:
     env = {"MCP_SERVERS_JSON": json.dumps([{"name": "bad", "transport": "stdio"}])}
-    with pytest.raises(Exception):  # pydantic ValidationError for missing command
+    with pytest.raises(PydanticValidationError):  # missing required command field
         load_mcp_server_configs(env)
 
 
