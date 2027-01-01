@@ -708,7 +708,11 @@ class CentralOrchestrator:
             details=evaluation_summary,
         )
         pending_actions, fix_verification = self._collect_pending_actions(evaluated_outputs)
-        llm_usage = get_model_router().ledger.summary(task_id=state["task_id"])
+        ledger = get_model_router().ledger
+        llm_usage = ledger.summary(task_id=state["task_id"])
+        llm_usage["records"] = [
+            r.model_dump(mode="json") for r in ledger.records(task_id=state["task_id"])
+        ]
         if pending_actions:
             summary += f" Pending approval: {len(pending_actions)} proposed change set(s)."
         return {

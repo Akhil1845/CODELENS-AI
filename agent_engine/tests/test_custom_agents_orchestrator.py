@@ -53,6 +53,8 @@ async def test_custom_agent_runs_through_central_orchestrator(tmp_path: Path) ->
     assert "app.py" in output["artifacts"]["step_outputs"]["ls"]
     # Per-task metering summary is attached even when no LLM was called.
     assert "llm_usage" in result
+    assert result["llm_usage"]["total_calls"] == 0
+    assert result["llm_usage"]["records"] == []
 
 
 async def test_custom_agent_dependency_orders_after_project_analysis(tmp_path: Path) -> None:
