@@ -212,6 +212,7 @@ export interface AgentRunResponse {
   fix_verification?: Record<string, unknown>;
   progress?: AgentRunProgress;
   evaluation_summary?: Record<string, unknown>;
+  llm_usage?: Record<string, unknown>;
 }
 
 export interface AgentExecutionEvent {

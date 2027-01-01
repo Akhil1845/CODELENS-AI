@@ -18,7 +18,7 @@ const WORKFLOWS = [
   "bug_fix",
 ];
 
-const FINISHED_EVENTS = new Set(["agent_completed", "agent_failed", "agent_timed_out", "agent_blocked"]);
+const FINISHED_EVENTS = new Set(["agent_completed", "agent_failed", "agent_blocked"]);
 
 export function agentStatusesFromEvents(events: AgentExecutionEvent[]): {
   plan: string[];
@@ -181,6 +181,20 @@ export function AgentWorkflowPanel({ projectId }: { projectId: string }) {
               </button>
             </div>
           )}
+          {(() => {
+            const usage = result.llm_usage as
+              | { total_calls?: number; total_tokens?: number; total_cost_usd?: number }
+              | undefined;
+            if (!usage || !usage.total_calls) return null;
+            return (
+              <div className="rounded border border-slate-700 p-2 font-mono text-slate-400">
+                LLM usage: {usage.total_calls} call(s), {usage.total_tokens ?? 0} tokens
+                {typeof usage.total_cost_usd === "number" && usage.total_cost_usd > 0
+                  ? `, $${usage.total_cost_usd.toFixed(6)}`
+                  : ""}
+              </div>
+            );
+          })()}
           {(result.pending_actions ?? []).map((action) => (
             <div key={action.agent_id} className="rounded border border-amber-500/40 p-2 text-amber-200">
               {action.agent_id} proposed {action.files.length} file change(s) — not applied, approval
