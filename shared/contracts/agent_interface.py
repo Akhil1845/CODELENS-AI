@@ -62,6 +62,8 @@ class AgentDescriptor(BaseModel):
     depends_on: list[str] = Field(default_factory=list)
     # Soft ordering: run after these agents *if* they are in the same plan (never auto-added).
     run_after: list[str] = Field(default_factory=list)
+    # When True, any workflow plan containing this agent pauses at the approval gate.
+    requires_approval: bool = False
 
 
 class BaseAgent(ABC):

@@ -61,6 +61,7 @@ class CustomAgent(BaseAgent):
             supports_parallel=definition.supports_parallel,
             depends_on=list(definition.depends_on),
             run_after=list(definition.run_after),
+            requires_approval=definition.requires_approval,
         )
 
     @property
