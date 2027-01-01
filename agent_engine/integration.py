@@ -30,6 +30,7 @@ class WorkflowResponseEnvelope(BaseModel):
     approval_gate: dict[str, Any] = Field(default_factory=dict)
     execution_logs: list[dict[str, Any]] = Field(default_factory=list)
     evaluation_summary: dict[str, Any] = Field(default_factory=dict)
+    llm_usage: dict[str, Any] = Field(default_factory=dict)
     errors: list[str] = Field(default_factory=list)
     summary: str = ""
     started_at: str | None = None
@@ -116,6 +117,7 @@ def serialize_workflow_response(state: dict[str, Any]) -> dict[str, Any]:
         approval_gate=approval_gate,
         execution_logs=list(state.get("execution_logs") or []),
         evaluation_summary=dict(state.get("evaluation_summary") or {}),
+        llm_usage=dict(state.get("llm_usage") or {}),
         errors=list(state.get("errors") or []),
         summary=str(state.get("summary") or ""),
         started_at=state.get("started_at"),

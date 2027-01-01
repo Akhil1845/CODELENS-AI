@@ -33,6 +33,7 @@ def test_serialize_workflow_response_completed_state() -> None:
             "approval_gate": {"requires_approval": False},
             "execution_logs": [{"event": "workflow_completed"}],
             "evaluation_summary": {"agents_executed": 1},
+            "llm_usage": {"total_calls": 2, "total_tokens": 512, "total_cost_usd": 0.0},
             "errors": [],
             "summary": "Done.",
             "started_at": "2026-12-27T00:00:00+00:00",
@@ -46,6 +47,8 @@ def test_serialize_workflow_response_completed_state() -> None:
     assert payload["interrupt_payload"] is None
     assert payload["approval_required"] is False
     assert payload["evaluation_summary"] == {"agents_executed": 1}
+    assert payload["llm_usage"]["total_calls"] == 2
+    assert payload["llm_usage"]["total_tokens"] == 512
 
 
 def test_serialize_workflow_response_interrupted_state() -> None:

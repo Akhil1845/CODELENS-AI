@@ -330,6 +330,8 @@ async def test_documentation_and_project_generation_forward_llm_options() -> Non
     assert doc_out.status == AgentStatus.COMPLETED
     assert doc_out.artifacts["llm_synthesized"] is True
     assert doc_out.metadata["llm_model"] == "mistral"
+    assert doc_out.metadata["llm_metering"]["provider"] == "ollama"
+    assert doc_out.metadata["llm_metering"]["usage"]["measured"] is False
     assert provider.calls[0]["model"] == "mistral"
     assert provider.calls[0]["temperature"] == 0.3
     assert "UNTRUSTED" in provider.calls[0]["prompt"].upper()
@@ -342,6 +344,7 @@ async def test_documentation_and_project_generation_forward_llm_options() -> Non
     )
     assert gen_out.status == AgentStatus.COMPLETED
     assert gen_out.artifacts["model"] == "codellama"
+    assert gen_out.metadata["llm_metering"]["model"] == "codellama"
     assert provider.calls[1]["model"] == "codellama"
 
     failing_provider = _RecordingProvider(
