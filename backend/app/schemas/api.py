@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from agent_engine.custom_agents.schema import CustomAgentDefinition
 from shared.enums import AgentStatus, EvidenceStatus, ProjectSourceType, UserRole
 from shared.schemas import (
     Citation,
@@ -171,6 +172,35 @@ class AgentApprovalRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=2000)
 
 
+class CustomAgentUpsertRequest(BaseModel):
+    """Create or replace a declarative multi-step custom agent (REQ-47)."""
+
+    definition: CustomAgentDefinition
+
+
+class CustomAgentResponse(BaseModel):
+    id: str
+    agent_id: str
+    name: str
+    description: str = ""
+    definition: dict[str, Any]
+    created_by: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class CustomAgentRunRequest(BaseModel):
+    """Execute a persisted custom agent through the central orchestrator."""
+
+    project_id: str
+    instruction: str = Field(min_length=1, max_length=4000)
+    provider: str | None = Field(default=None, max_length=64)
+    model: str | None = Field(default=None, max_length=200)
+    max_retries: int | None = Field(default=None, ge=0, le=5)
+    timeout_seconds: float | None = Field(default=None, gt=0.0, le=600.0)
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
 class CodeExecuteRequest(BaseModel):
     project_id: str
     language: str = "python"
@@ -235,6 +265,9 @@ __all__ = [
     "CodeAnalysisReport",
     "CodeExecuteRequest",
     "CreateProjectRequest",
+    "CustomAgentResponse",
+    "CustomAgentRunRequest",
+    "CustomAgentUpsertRequest",
     "DebugTraceRequest",
     "DebugTraceResponse",
     "DeploymentHealthRequest",
