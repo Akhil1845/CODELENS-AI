@@ -327,6 +327,28 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
 
 
+class CustomAgentRecord(Base):
+    """Persisted declarative custom agent definition (REQ-47).
+
+    ``definition`` stores the full CustomAgentDefinition payload as JSON so the
+    row survives restarts and can be re-registered into the agent registry.
+    """
+
+    __tablename__ = "custom_agents"
+    __table_args__ = (UniqueConstraint("agent_id", name="uq_custom_agents_agent_id"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=_uuid)
+    agent_id: Mapped[str] = mapped_column(String(80), index=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    definition: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utc_now, onupdate=_utc_now
+    )
+
+
 class BackgroundJob(Base):
     __tablename__ = "background_jobs"
 
