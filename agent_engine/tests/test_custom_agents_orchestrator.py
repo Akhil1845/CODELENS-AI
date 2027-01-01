@@ -79,3 +79,37 @@ async def test_custom_agent_dependency_orders_after_project_analysis(tmp_path: P
     plan = result["execution_plan"]
     assert plan.index("project_analysis") < plan.index("custom_dep")
     assert "custom_dep" in result["agent_outputs"]
+
+
+async def test_custom_agent_requires_approval_pauses_and_resumes(tmp_path: Path) -> None:
+    from langgraph.checkpoint.memory import MemorySaver
+
+    definition = CustomAgentDefinition(
+        agent_id="custom_gated",
+        name="Gated Custom",
+        steps=[CustomAgentStep(id="s", type="tool", tool_name="list_files")],
+        requires_approval=True,
+    )
+    registry = register_default_agents(AgentRegistry())
+    store = CustomAgentStore()
+    store.save(definition)
+    store.register_into("custom_gated", registry)
+
+    orchestrator = CentralOrchestrator(registry=registry, checkpointer=MemorySaver())
+    paused = await orchestrator.execute(
+        project_id="proj_gate",
+        project_path=str(tmp_path),
+        instruction="Run gated custom agent",
+        requested_agents=["custom_gated"],
+    )
+    assert paused["awaiting_approval"] is True
+    assert paused["status"] == AgentStatus.BLOCKED.value
+    assert "custom_gated" not in paused["agent_outputs"]
+    gate = paused["approval_gate"]
+    assert any("custom_gated" in t for t in gate.get("triggered_by", []))
+
+    resumed = await orchestrator.resume_approval(
+        thread_id=paused["thread_id"], approved=True, actor="reviewer"
+    )
+    assert not resumed.get("awaiting_approval")
+    assert resumed["agent_outputs"]["custom_gated"]["status"] == AgentStatus.COMPLETED.value

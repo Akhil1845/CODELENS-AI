@@ -81,7 +81,10 @@ def _extract_decision(parameters: dict[str, Any]) -> ApprovalDecision | None:
 
 
 def evaluate_workflow_approval(
-    plan: list[str], parameters: dict[str, Any] | None = None
+    plan: list[str],
+    parameters: dict[str, Any] | None = None,
+    *,
+    agents_requiring_approval: list[str] | None = None,
 ) -> ApprovalGateResult:
     """Evaluate pre-execution approval requirements for a planned workflow.
 
@@ -102,6 +105,9 @@ def evaluate_workflow_approval(
         triggered.append("explicit_require_approval")
     if params.get("deploy_execute") is True and "devops" in plan:
         triggered.append("deploy_execute:devops")
+    for aid in agents_requiring_approval or []:
+        if aid in plan:
+            triggered.append(f"agent_requires_approval:{aid}")
 
     action_type = requested_action or (
         "production_deploy"

@@ -252,7 +252,14 @@ class CentralOrchestrator:
         logs = list(state.get("execution_logs", []))
         errors = list(state.get("errors", []))
         plan = state.get("execution_plan", [])
-        gate: ApprovalGateResult = evaluate_workflow_approval(plan, state.get("parameters"))
+        approval_agents = [
+            aid
+            for aid in plan
+            if getattr(self.registry.get(aid).descriptor, "requires_approval", False)
+        ]
+        gate: ApprovalGateResult = evaluate_workflow_approval(
+            plan, state.get("parameters"), agents_requiring_approval=approval_agents
+        )
 
         if gate.requires_approval and gate.status == ApprovalStatus.PENDING and self._checkpointer:
             record_event(
