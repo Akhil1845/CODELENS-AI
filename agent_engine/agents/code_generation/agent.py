@@ -11,6 +11,7 @@ from typing import Any
 
 from agent_engine.agents.base_specialist import (
     extract_llm_options,
+    llm_metering,
     missing_workspace_output,
     run_blocking,
     upstream_output,
@@ -126,10 +127,13 @@ class CodeGenerationAgent(BaseAgent):
             task_type=self.descriptor.agent_id,
             **llm_opts,
         )
+        metering = llm_metering(llm_res)
         llm_meta = {
             "llm_provider": llm_res.get("provider"),
             "llm_model": llm_res.get("model"),
         }
+        if metering is not None:
+            llm_meta["llm_metering"] = metering
         if not llm_res.get("available"):
             return AgentOutput(
                 agent_id=self.descriptor.agent_id,

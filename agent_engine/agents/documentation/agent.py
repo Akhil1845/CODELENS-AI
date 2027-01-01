@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from agent_engine.agents.base_specialist import (
     extract_llm_options,
+    llm_metering,
     run_blocking,
     upstream_error_message,
 )
@@ -124,11 +125,14 @@ class DocumentationAgent(BaseAgent):
                 f"Unknown doc_type '{requested_type}'; used 'summary'. "
                 f"Supported: {', '.join(DOC_TYPES)}."
             )
+        metering = llm_metering(llm_res)
         metadata: dict[str, object] = {
             "llm_synthesized": llm_available,
             "llm_provider": llm_res.get("provider"),
             "llm_model": llm_res.get("model"),
         }
+        if metering is not None:
+            metadata["llm_metering"] = metering
         if not llm_available:
             metadata["llm_error"] = llm_res.get("error")
             metadata["llm_error_type"] = llm_res.get("error_type")

@@ -131,6 +131,12 @@ def extract_llm_options(agent_input: AgentInput) -> dict[str, Any]:
     }
 
 
+def llm_metering(llm_res: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the per-call metering payload attached by ModelRouter, if present."""
+    metering = llm_res.get("metering")
+    return metering if isinstance(metering, dict) else None
+
+
 def missing_workspace_output(agent_id: str, agent_input: AgentInput) -> AgentOutput:
     return AgentOutput(
         agent_id=agent_id,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from agent_engine.agents.base_specialist import extract_llm_options
+from agent_engine.agents.base_specialist import extract_llm_options, llm_metering
 from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolbox
 from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
 from shared.enums import AgentStatus
@@ -31,6 +31,13 @@ class ProjectGenerationAgent(BaseAgent):
             task_type=self.descriptor.agent_id,
             **llm_opts,
         )
+        metering = llm_metering(llm_res)
+        meta = {
+            "llm_provider": llm_res.get("provider"),
+            "llm_model": llm_res.get("model"),
+        }
+        if metering is not None:
+            meta["llm_metering"] = metering
         if not llm_res.get("available"):
             return AgentOutput(
                 agent_id=self.descriptor.agent_id,
@@ -38,11 +45,7 @@ class ProjectGenerationAgent(BaseAgent):
                 project_id=agent_input.project_id,
                 errors=[str(llm_res.get("error") or "No LLM provider available.")],
                 summary="Project generation blocked: configure Ollama or a cloud LLM API key.",
-                metadata={
-                    "llm_provider": llm_res.get("provider"),
-                    "llm_model": llm_res.get("model"),
-                    "llm_error_type": llm_res.get("error_type"),
-                },
+                metadata={**meta, "llm_error_type": llm_res.get("error_type")},
             )
         return AgentOutput(
             agent_id=self.descriptor.agent_id,
@@ -54,8 +57,5 @@ class ProjectGenerationAgent(BaseAgent):
                 "provider": llm_res.get("provider"),
                 "model": llm_res.get("model"),
             },
-            metadata={
-                "llm_provider": llm_res.get("provider"),
-                "llm_model": llm_res.get("model"),
-            },
+            metadata=meta,
         )
