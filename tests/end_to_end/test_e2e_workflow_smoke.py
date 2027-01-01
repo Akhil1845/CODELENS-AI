@@ -24,6 +24,7 @@ def test_openapi_schema_exposes_all_core_routes() -> None:
             "/api/v1/chat/ask",
             "/api/v1/agents/registry",
             "/api/v1/agents/run",
+            "/api/v1/agents/custom",
             "/api/v1/code/analyze",
             "/api/v1/code/execute",
             "/api/v1/security/scan",
@@ -39,6 +40,7 @@ def test_agent_registry_endpoint_populated_on_startup() -> None:
         resp = client.get("/api/v1/agents/registry")
         assert resp.status_code == 200
         agents = resp.json()
-        assert len(agents) == 15
+        # 15 built-in specialists plus any custom agents registered at runtime (REQ-47).
+        assert len(agents) >= 15
         ids = {a["agent_id"] for a in agents}
         assert {"project_analysis", "rag_discovery", "code_analysis", "security", "devops"}.issubset(ids)

@@ -6,6 +6,7 @@ import io
 import zipfile
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.app.core.storage import FileStorageService
@@ -14,6 +15,22 @@ from backend.app.dependencies.services import get_import_manager, get_project_se
 from backend.app.main import create_app
 from backend.app.projects.service import ProjectService
 from backend.app.repository.service import RepositoryImportManager
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_custom_agents() -> None:
+    """Custom agents register into the process-wide AgentRegistry; unregister after each test."""
+    yield
+    from agent_engine.custom_agents.store import get_custom_agent_store
+    from agent_engine.registry.registry import get_agent_registry
+
+    registry = get_agent_registry()
+    store = get_custom_agent_store()
+    for definition in store.list_all():
+        if registry.has(definition.agent_id):
+            registry.unregister(definition.agent_id)
+    for definition in list(store.list_all()):
+        store.delete(definition.agent_id)
 
 
 def _build_test_client(tmp_path: Path) -> TestClient:
