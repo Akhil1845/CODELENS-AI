@@ -15,7 +15,14 @@ and other CodeLens AI modules under [DEVELOPMENT_RULES.md](../docs/team/DEVELOPM
 - **Completed on `Vishwatej-AIagents`:** `/agents/run`, `/agents/run/stream` (SSE), and
   `/agents/approvals/{thread_id}` expose `task_id`, `thread_id`, `routing_reason`,
   `awaiting_approval`, `approval_gate`, `pending_actions`, `fix_verification`, `progress`,
-  and `evaluation_summary`.
+  `evaluation_summary`, and `llm_usage` (per-call token/cost metering, REQ-21).
+- **Completed on `Vishwatej-AIagents` (REQ-47):** `/agents/custom` CRUD plus
+  `/agents/custom/{id}/run` persist definitions in the `custom_agent_definitions`
+  table and execute multi-step custom agents through the orchestrator
+  (definitions are synced into the runtime registry on list/run).
+- **Completed on `Vishwatej-AIagents` (REQ-46):** `/agents/mcp/servers` CRUD plus
+  `/agents/mcp/servers/{name}/tools` discovery and `/tools/call` live execution over
+  stdio/SSE; durable server config via `MCP_SERVERS_JSON` / `MCP_SERVERS_FILE`.
 - **Remaining (Member 2 — Backend & DB):**
   1. **Security (critical):** Enforce authentication/RBAC/project ownership on `/agents/*`
      (especially `/agents/approvals/{thread_id}`) — align with `origin/Development` SEC-001/002/003.
@@ -28,11 +35,11 @@ and other CodeLens AI modules under [DEVELOPMENT_RULES.md](../docs/team/DEVELOPM
 
 ## 3. Frontend (`frontend/src/modules/agents/AgentWorkflowPanel.tsx`, `frontend/src/services/api.ts`)
 
+- **Completed on `Vishwatej-AIagents`:** `AgentWorkflowPanel.tsx` displays `llm_usage`
+  (REQ-21), `"agent_timed_out"` was removed from `FINISHED_EVENTS`, and
+  `parseSseMessages()` now guards `JSON.parse` and handles `\r\n` endings.
 - **Remaining (Member 1 — Frontend):**
-  1. Remove `"agent_timed_out"` from `FINISHED_EVENTS` so retrying agents do not briefly show as
-     finished/100%.
-  2. Guard `JSON.parse()` in `parseSseMessages()` and handle `\r\n` SSE line endings.
-  3. Align browser auth token handling with `origin/Development` HttpOnly cookies + CSRF (SEC-003).
+  1. Align browser auth token handling with `origin/Development` HttpOnly cookies + CSRF (SEC-003).
 
 ## 4. Branch Sync
 

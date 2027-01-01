@@ -28,6 +28,11 @@ All HTTP endpoints are served by the central FastAPI backend (`backend/app/main.
 | `GET` | `/api/v1/agents/registry` | List registered LangGraph agents | — |
 | `GET` | `/api/v1/agents/models` | Inspect LLM provider availability | — |
 | `POST` | `/api/v1/agents/run` | Execute LangGraph workflow | `AgentRunRequest` |
+| `GET`/`POST`/`PUT`/`DELETE` | `/api/v1/agents/custom` | Custom agent definition CRUD (auto-registered on read/run) | `CustomAgentUpsertRequest` |
+| `POST` | `/api/v1/agents/custom/{id}/run` | Execute multi-step custom agent via orchestrator | `CustomAgentRunRequest` |
+| `GET`/`POST`/`DELETE` | `/api/v1/agents/mcp/servers` | MCP server registration/listing | `McpServerUpsertRequest` |
+| `GET` | `/api/v1/agents/mcp/servers/{name}/tools` | Discover allowlisted MCP tools | — |
+| `POST` | `/api/v1/agents/mcp/servers/{name}/tools/call` | Execute an MCP tool (stdio/SSE) | `McpToolCallRequest` |
 | `POST` | `/api/v1/code/analyze` | AST & complexity code analysis | `ProjectScopedRequest` |
 | `POST` | `/api/v1/code/execute` | Docker-sandboxed Python execution | `CodeExecuteRequest` |
 | `POST` | `/api/v1/debugging/analyze-trace` | Parse stack trace frames | `DebugTraceRequest` |
