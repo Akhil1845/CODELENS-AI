@@ -7,6 +7,7 @@ from backend.app.api.v1.endpoints import (
     auth,
     chat,
     code,
+    custom_agents,
     debugging,
     deployment,
     github,
@@ -31,6 +32,7 @@ api_v1_router.include_router(intelligence.router)
 api_v1_router.include_router(knowledge.router)
 api_v1_router.include_router(chat.router)
 api_v1_router.include_router(agents.router)
+api_v1_router.include_router(custom_agents.router)
 api_v1_router.include_router(code.router)
 api_v1_router.include_router(debugging.router)
 api_v1_router.include_router(security.router)
