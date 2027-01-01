@@ -193,6 +193,7 @@ class AgentExecution(Base):
     instruction: Mapped[str] = mapped_column(Text, nullable=False)
     execution_plan: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    llm_usage: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utc_now)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

@@ -66,6 +66,7 @@ def _to_response(
         fix_verification=result.get("fix_verification") or {},
         progress=result.get("progress") or {},
         evaluation_summary=result.get("evaluation_summary") or {},
+        llm_usage=result.get("llm_usage") or {},
     )
 
 

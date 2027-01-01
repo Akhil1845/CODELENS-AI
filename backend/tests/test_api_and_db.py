@@ -152,6 +152,9 @@ def test_agent_run_routes_workflow_and_approval_resume(tmp_path: Path) -> None:
         assert body["execution_plan"] == ["project_analysis"]
         assert body["agent_outputs"]["project_analysis"]["task_id"] == body["task_id"]
         assert body["progress"]["finished_agents"] == 1
+        # REQ-21: per-workflow LLM metering summary is exposed on every run response.
+        assert "llm_usage" in body
+        assert body["llm_usage"]["total_calls"] == 0
 
         paused = client.post(
             "/api/v1/agents/run",

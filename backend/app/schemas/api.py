@@ -164,6 +164,7 @@ class AgentRunResponse(BaseModel):
     fix_verification: dict[str, Any] = Field(default_factory=dict)
     progress: dict[str, Any] = Field(default_factory=dict)
     evaluation_summary: dict[str, Any] = Field(default_factory=dict)
+    llm_usage: dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentApprovalRequest(BaseModel):

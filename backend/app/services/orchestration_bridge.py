@@ -141,6 +141,7 @@ class BackendModuleCoordinator:
             instruction=instruction,
             execution_plan=list(result_payload.get("execution_plan", [])),
             error_message="; ".join(result_payload.get("errors", [])) or None,
+            llm_usage=result_payload.get("llm_usage") or None,
             completed_at=datetime.now(UTC),
         )
         db.add(execution)
