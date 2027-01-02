@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import shutil
@@ -233,23 +234,62 @@ async def pull_ollama_model(
     )
     model_name = payload.model
     base_url = settings.ollama_base_url.rstrip("/")
-    use_redis_slot = acquire_concurrency_slot(
+    lease = acquire_concurrency_slot(
         _OLLAMA_PULL_CONCURRENCY_KEY,
         limit=settings.ollama_pull_max_concurrent,
         ttl_seconds=int(settings.ollama_pull_timeout_seconds) + 60,
     )
     try:
-        async with httpx.AsyncClient(timeout=min(120.0, settings.ollama_pull_timeout_seconds)) as client:
-            resp = await client.post(
-                f"{base_url}/api/pull",
-                json={"name": model_name, "stream": False},
+        layer_completed: dict[str, float] = {}
+        last_status = "success"
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(
+                connect=10.0,
+                read=min(120.0, settings.ollama_pull_timeout_seconds),
+                write=10.0,
+                pool=10.0,
             )
-            resp.raise_for_status()
-            data = resp.json() if resp.content else {}
+        ) as client:
+            async with client.stream(
+                "POST",
+                f"{base_url}/api/pull",
+                json={"name": model_name, "stream": True},
+            ) as resp:
+                if resp.status_code != 200:
+                    raise HTTPException(
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                        detail=f"Ollama returned HTTP {resp.status_code}.",
+                    )
+                async for line in resp.aiter_lines():
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    try:
+                        event = json.loads(stripped)
+                    except json.JSONDecodeError:
+                        continue
+                    total = event.get("total")
+                    completed = event.get("completed")
+                    if isinstance(completed, (int, float)) and completed >= 0:
+                        layer_key = str(event.get("digest") or "__default__")
+                        layer_completed[layer_key] = max(
+                            layer_completed.get(layer_key, 0.0), float(completed)
+                        )
+                    cumulative_completed = sum(layer_completed.values())
+                    if (
+                        (isinstance(total, (int, float)) and total > settings.ollama_pull_max_model_bytes)
+                        or cumulative_completed > settings.ollama_pull_max_model_bytes
+                    ):
+                        raise HTTPException(
+                            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                            detail="Model size exceeds configured maximum limit.",
+                        )
+                    if isinstance(event.get("status"), str) and event["status"]:
+                        last_status = event["status"]
         return {
             "pulled": True,
             "model": model_name,
-            "status": data.get("status", "success"),
+            "status": last_status,
         }
     except HTTPException:
         raise
@@ -259,7 +299,7 @@ async def pull_ollama_model(
             detail=f"Failed to pull Ollama model '{model_name}': {type(exc).__name__}",
         ) from exc
     finally:
-        release_concurrency_slot(_OLLAMA_PULL_CONCURRENCY_KEY, use_redis=use_redis_slot)
+        release_concurrency_slot(lease)
 
 
 @router.delete("/ollama/models/{model_name:path}", response_model=dict)

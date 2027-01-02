@@ -35,22 +35,23 @@ def test_resolve_project_workspace_rejects_missing_and_root(
     try:
         with pytest.raises(ResourceNotFoundError):
             resolve_project_workspace(
-                Project(name="Empty", source_type="local_directory", workspace_path=None)
+                Project(id="proj_empty", name="Empty", source_type="local_directory", workspace_path=None)
             )
 
         with pytest.raises(ResourceNotFoundError):
             resolve_project_workspace(
                 Project(
+                    id="proj_nope",
                     name="Missing",
                     source_type="local_directory",
-                    workspace_path=str(storage_root / "projects" / "nope"),
+                    workspace_path=str(storage_root / "projects" / "proj_nope"),
                 )
             )
 
         root_path = str(Path(tmp_path.anchor))
         with pytest.raises(SecurityBoundaryError):
             resolve_project_workspace(
-                Project(name="Root", source_type="local_directory", workspace_path=root_path)
+                Project(id="proj_root", name="Root", source_type="local_directory", workspace_path=root_path)
             )
     finally:
         get_settings.cache_clear()
@@ -63,6 +64,8 @@ def test_resolve_project_workspace_enforces_storage_containment(
     projects_root = storage_root / "projects"
     valid_ws = projects_root / "proj_valid"
     valid_ws.mkdir(parents=True, exist_ok=True)
+    other_ws = projects_root / "proj_other"
+    other_ws.mkdir(parents=True, exist_ok=True)
     outside_ws = tmp_path / "outside_dir"
     outside_ws.mkdir(parents=True, exist_ok=True)
     uploads_ws = storage_root / "uploads" / "proj_upload"
@@ -72,20 +75,20 @@ def test_resolve_project_workspace_enforces_storage_containment(
     get_settings.cache_clear()
     try:
         assert resolve_project_workspace(
-            Project(name="Valid", source_type="local_directory", workspace_path=str(valid_ws))
+            Project(id="proj_valid", name="Valid", source_type="local_directory", workspace_path=str(valid_ws))
         ) == valid_ws.resolve()
 
-        # Outside storage_root / projects
-        for bad_path in (outside_ws, uploads_ws, projects_root, projects_root / ".." / "outside_dir"):
+        # Outside storage_root / projects/<project_id> (including cross-project path)
+        for bad_path in (outside_ws, uploads_ws, projects_root, other_ws, projects_root / ".." / "outside_dir"):
             with pytest.raises(SecurityBoundaryError):
                 resolve_project_workspace(
-                    Project(name="Bad", source_type="local_directory", workspace_path=str(bad_path))
+                    Project(id="proj_valid", name="Bad", source_type="local_directory", workspace_path=str(bad_path))
                 )
 
-        # Symlink inside projects_root pointing outside must also be rejected
-        symlink_ws = projects_root / "proj_symlink_escape"
+        # Cross-project symlink escape must be rejected
+        symlink_ws = valid_ws / "escape_to_other"
         try:
-            symlink_ws.symlink_to(outside_ws, target_is_directory=True)
+            symlink_ws.symlink_to(other_ws, target_is_directory=True)
             target_for_symlink = symlink_ws
         except (OSError, NotImplementedError):
             symlink_ws.mkdir(parents=True, exist_ok=True)
@@ -94,14 +97,34 @@ def test_resolve_project_workspace_enforces_storage_containment(
 
             def _mock_resolve(self: Path, strict: bool = False) -> Path:
                 if self == symlink_ws:
-                    return outside_ws.resolve()
+                    return other_ws.resolve()
                 return orig_resolve(self, strict=strict)
 
             monkeypatch.setattr(Path, "resolve", _mock_resolve)
 
         with pytest.raises(SecurityBoundaryError):
             resolve_project_workspace(
-                Project(name="Symlink", source_type="local_directory", workspace_path=str(target_for_symlink))
+                Project(
+                    id="proj_valid",
+                    name="CrossProjectSymlink",
+                    source_type="local_directory",
+                    workspace_path=str(target_for_symlink),
+                )
+            )
+
+        # Symlink loop / OSError during path resolution must raise SecurityBoundaryError
+        loop_ws = valid_ws / "loop_dir"
+        loop_ws.mkdir(parents=True, exist_ok=True)
+
+        def _loop_resolve(self: Path, strict: bool = False) -> Path:
+            if self == loop_ws:
+                raise RuntimeError("Symlink loop encountered")
+            return Path.__dict__["resolve"](self, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", _loop_resolve)
+        with pytest.raises(SecurityBoundaryError):
+            resolve_project_workspace(
+                Project(id="proj_valid", name="Loop", source_type="local_directory", workspace_path=str(loop_ws))
             )
     finally:
         get_settings.cache_clear()
@@ -188,3 +211,6 @@ def test_intelligence_retrieval_mermaid_and_async_endpoints(
         async_job = client.post("/api/v1/intelligence/analyze-async", headers=headers, json={"project_id": pid})
         assert async_job.status_code == 202
         assert async_job.json()["job_type"] == "intelligence_analysis"
+        # When Redis is unavailable, API dispatch fails fast and records deferred status
+        if async_job.json().get("error_message"):
+            assert "Broker dispatch deferred:" in async_job.json()["error_message"]

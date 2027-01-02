@@ -255,20 +255,20 @@ async def pull_ollama_model(
         limit=settings.ollama_pull_rate_limit,
         window_seconds=settings.ollama_pull_rate_limit_window_seconds,
     )
-    use_redis_slot = acquire_concurrency_slot(
+    adapter = OllamaProviderAdapter()
+    base = adapter._resolve_base_url()
+    lease = acquire_concurrency_slot(
         _OLLAMA_PULL_CONCURRENCY_KEY,
         limit=settings.ollama_pull_max_concurrent,
         ttl_seconds=int(settings.ollama_pull_timeout_seconds) + 60,
     )
-
-    adapter = OllamaProviderAdapter()
-    base = adapter._resolve_base_url()
 
     async def event_stream() -> AsyncIterator[str]:
         try:
             if not base:
                 yield json.dumps({"status": "error", "error": "OLLAMA_BASE_URL is not configured."}) + "\n"
                 return
+            layer_completed: dict[str, float] = {}
             try:
                 async with httpx.AsyncClient(
                     timeout=httpx.Timeout(
@@ -284,11 +284,10 @@ async def pull_ollama_model(
                         json={"name": payload.model, "stream": True},
                     ) as resp:
                         if resp.status_code != 200:
-                            body = (await resp.aread()).decode("utf-8", errors="replace")
                             yield json.dumps(
                                 {
                                     "status": "error",
-                                    "error": body or f"Ollama returned HTTP {resp.status_code}.",
+                                    "error": f"Ollama returned HTTP {resp.status_code}.",
                                 }
                             ) + "\n"
                             return
@@ -304,9 +303,15 @@ async def pull_ollama_model(
                                 continue
                             total = event.get("total")
                             completed = event.get("completed")
+                            if isinstance(completed, (int, float)) and completed >= 0:
+                                layer_key = str(event.get("digest") or "__default__")
+                                layer_completed[layer_key] = max(
+                                    layer_completed.get(layer_key, 0.0), float(completed)
+                                )
+                            cumulative_completed = sum(layer_completed.values())
                             if (
-                                isinstance(total, (int, float))
-                                and total > settings.ollama_pull_max_model_bytes
+                                (isinstance(total, (int, float)) and total > settings.ollama_pull_max_model_bytes)
+                                or cumulative_completed > settings.ollama_pull_max_model_bytes
                             ):
                                 yield json.dumps(
                                     {
@@ -331,7 +336,13 @@ async def pull_ollama_model(
                     {"status": "error", "error": f"Ollama pull failed: {type(exc).__name__}"}
                 ) + "\n"
         finally:
-            release_concurrency_slot(_OLLAMA_PULL_CONCURRENCY_KEY, use_redis=use_redis_slot)
+            release_concurrency_slot(lease)
+
+    try:
+        return StreamingResponse(event_stream(), media_type="application/x-ndjson")
+    except Exception:
+        release_concurrency_slot(lease)
+        raise
 
     return StreamingResponse(event_stream(), media_type="application/x-ndjson")
 

@@ -217,7 +217,7 @@ async def handle_voice_command(
     db: Session = Depends(get_db),
 ) -> dict:
     """Parse a voice transcript into a structured intent and execute project-grounded RAG chat."""
-    project = get_accessible_project(db, payload.project_id, current_user)
+    project = get_accessible_project(db, payload.project_id, current_user, require_write=True)
     intent = _classify_voice_intent(payload.transcript)
     chat_res = await _coordinator.answer_project_question(
         db,

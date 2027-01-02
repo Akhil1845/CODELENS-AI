@@ -69,13 +69,20 @@ def redact_secrets(text: str) -> str:
     return redacted
 
 
+def _neutralize_delimiters(text: str) -> str:
+    return text.replace(UNTRUSTED_DATA_BEGIN, "[NEUTRALIZED_UNTRUSTED_BEGIN]").replace(
+        UNTRUSTED_DATA_END, "[NEUTRALIZED_UNTRUSTED_END]"
+    )
+
+
 def wrap_untrusted_content(source: str, content: str) -> str:
     """Wrap repository text in clear boundaries so downstream prompts treat it strictly as data."""
-    safe_source = source.replace("\n", " ").replace("\r", " ")
+    safe_source = _neutralize_delimiters(source.replace("\n", " ").replace("\r", " "))
+    safe_content = _neutralize_delimiters(content)
     return (
         f"{UNTRUSTED_DATA_BEGIN}\n"
         f"source={safe_source}\n"
-        f"{content}\n"
+        f"{safe_content}\n"
         f"{UNTRUSTED_DATA_END}"
     )
 

@@ -25,7 +25,7 @@ from backend.app.models.entities import (
 from shared.enums import AgentStatus, EvidenceStatus
 from shared.exceptions import ResourceNotFoundError, SecurityBoundaryError, ValidationError
 from shared.schemas import CodeAnalysisReport, IntelligenceReport, SecurityScanReport
-from shared.utilities import wrap_untrusted_content
+from shared.utilities import validate_project_id, wrap_untrusted_content
 
 
 class BackendModuleCoordinator:
@@ -507,22 +507,32 @@ class BackendModuleCoordinator:
 
 
 def resolve_project_workspace(project: Project) -> Path:
-    """Resolve and validate that a project's workspace path exists within configured project storage."""
+    """Resolve and validate that a project's workspace path exists within its isolated project directory."""
     if not project.workspace_path or not str(project.workspace_path).strip():
         raise ResourceNotFoundError("Project workspace path is not configured.")
+    if not project.id:
+        raise SecurityBoundaryError("Project ID is required to resolve workspace.")
+    try:
+        pid = validate_project_id(project.id)
+    except ValidationError as exc:
+        raise SecurityBoundaryError("Invalid project identifier for workspace resolution.") from exc
+
     raw = Path(project.workspace_path)
-    resolved = raw.resolve()
+    try:
+        resolved = raw.resolve()
+        allowed_projects_root = (get_settings().storage_root / "projects").resolve()
+        allowed_project_dir = (allowed_projects_root / pid).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise SecurityBoundaryError("Unable to safely resolve project workspace path.") from exc
+
     if len(resolved.parts) <= 1:
         raise SecurityBoundaryError("Refusing filesystem root as project workspace.")
-    allowed_root = (get_settings().storage_root / "projects").resolve()
     try:
-        resolved.relative_to(allowed_root)
+        resolved.relative_to(allowed_project_dir)
     except ValueError as exc:
         raise SecurityBoundaryError(
-            "Project workspace must reside within the configured project storage directory."
+            "Project workspace must reside within its isolated project storage directory."
         ) from exc
-    if resolved == allowed_root:
-        raise SecurityBoundaryError("Refusing shared projects root as project workspace.")
     if not resolved.exists() or not resolved.is_dir():
         raise ResourceNotFoundError(f"Project workspace directory not found: {project.workspace_path}")
     return resolved

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from backend.app.core.config import get_settings
 from backend.app.database.session import get_db
 from backend.app.dependencies.auth import get_accessible_project, get_current_user
+from backend.app.jobs.redis_client import check_redis_connectivity
 from backend.app.jobs.tasks import run_intelligence_analysis_task
 from backend.app.models.entities import AnalysisReport, BackgroundJob, User
 from backend.app.schemas.api import (
@@ -67,9 +68,15 @@ def analyze_project_intelligence_async(
     db.commit()
     db.refresh(job)
     try:
+        broker_url = get_settings().celery_broker_url
+        if broker_url.startswith(("redis://", "rediss://")):
+            redis_ok, redis_msg = check_redis_connectivity()
+            if not redis_ok:
+                raise ConnectionError(redis_msg)
         task = run_intelligence_analysis_task.apply_async(
             args=[job.id, project.id, str(workspace), max_bytes],
             retry=False,
+            retry_policy={"max_retries": 0},
         )
         job.celery_task_id = task.id
         db.commit()
