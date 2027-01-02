@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import zipfile
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from backend.app.core.config import get_settings
 from backend.app.core.storage import FileStorageService
 from backend.app.database.session import Base, create_db_engine, get_db, get_session_factory
 from backend.app.dependencies.services import get_import_manager, get_project_service
@@ -23,10 +25,13 @@ from knowledge_engine.ingestion.document_loader import extract_docx_text, extrac
 
 
 def _build_client(tmp_path: Path) -> TestClient:
+    storage_root = tmp_path / "storage"
+    os.environ["STORAGE_ROOT"] = str(storage_root)
+    get_settings.cache_clear()
     engine = create_db_engine(f"sqlite:///{tmp_path / 'stage_c.sqlite'}")
     Base.metadata.create_all(bind=engine)
     session_factory = get_session_factory(engine)
-    storage = FileStorageService(storage_root=tmp_path / "storage")
+    storage = FileStorageService(storage_root=storage_root)
     app = create_app()
 
     def override_db():

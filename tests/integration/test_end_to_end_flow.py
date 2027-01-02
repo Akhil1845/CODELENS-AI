@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from backend.app.core.config import get_settings
 from backend.app.core.storage import FileStorageService
 from backend.app.database.session import Base, create_db_engine, get_db, get_session_factory
 from backend.app.dependencies.services import get_import_manager, get_project_service
@@ -30,10 +32,13 @@ def test_full_modular_monolith_pipeline(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
+    storage_root = tmp_path / "storage"
+    os.environ["STORAGE_ROOT"] = str(storage_root)
+    get_settings.cache_clear()
     engine = create_db_engine(f"sqlite:///{tmp_path / 'integration.sqlite'}")
     Base.metadata.create_all(bind=engine)
     session_factory = get_session_factory(engine)
-    storage = FileStorageService(storage_root=tmp_path / "storage")
+    storage = FileStorageService(storage_root=storage_root)
 
     app = create_app()
 

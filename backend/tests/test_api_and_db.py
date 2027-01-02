@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy.orm import Session
 
-from backend.app.core.config import Settings
+from backend.app.core.config import Settings, get_settings
 from backend.app.core.storage import FileStorageService
 from backend.app.database.session import Base, create_db_engine, get_db, get_session_factory
 from backend.app.dependencies.services import get_import_manager, get_project_service
@@ -24,11 +25,14 @@ from backend.app.repository.service import RepositoryImportManager
 
 
 def _build_test_client(tmp_path: Path) -> TestClient:
+    storage_root = tmp_path / "storage"
+    os.environ["STORAGE_ROOT"] = str(storage_root)
+    get_settings.cache_clear()
     db_file = tmp_path / "test_backend.sqlite"
     engine = create_db_engine(f"sqlite:///{db_file}")
     Base.metadata.create_all(bind=engine)
     session_factory = get_session_factory(engine)
-    storage = FileStorageService(storage_root=tmp_path / "storage")
+    storage = FileStorageService(storage_root=storage_root)
 
     app = create_app()
 
