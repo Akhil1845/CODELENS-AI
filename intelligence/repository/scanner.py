@@ -113,13 +113,31 @@ _ADDITIONAL_SCHEMA_EXTENSIONS: dict[str, tuple[str, str]] = {
     ".prisma": ("prisma", "schema"),
 }
 
-DEFAULT_EXTENSION_CLASSIFICATIONS: dict[str, tuple[str, str]] = {
-    **{ext: (lang, "code") for ext, lang in SUPPORTED_CODE_EXTENSIONS.items()},
-    **{ext: (lang, "config") for ext, lang in SUPPORTED_CONFIG_EXTENSIONS.items()},
-    **{ext: (lang, "documentation") for ext, lang in SUPPORTED_DOC_EXTENSIONS.items()},
-    **_ADDITIONAL_CODE_EXTENSIONS,
-    **_ADDITIONAL_SCHEMA_EXTENSIONS,
-}
+# Binary document formats (even when present in shared SUPPORTED_DOC_EXTENSIONS for
+# RAG document loaders) must not be scanned as plain UTF-8 documentation.
+_EXCLUDED_DOC_EXTENSIONS: frozenset[str] = frozenset({".pdf", ".docx"})
+
+
+def _build_default_extension_classifications(
+    doc_extensions: Mapping[str, str],
+) -> dict[str, tuple[str, str]]:
+    """Build default extension map while excluding binary document formats."""
+    return {
+        **{ext: (lang, "code") for ext, lang in SUPPORTED_CODE_EXTENSIONS.items()},
+        **{ext: (lang, "config") for ext, lang in SUPPORTED_CONFIG_EXTENSIONS.items()},
+        **{
+            ext: (lang, "documentation")
+            for ext, lang in doc_extensions.items()
+            if ext.lower() not in _EXCLUDED_DOC_EXTENSIONS
+        },
+        **_ADDITIONAL_CODE_EXTENSIONS,
+        **_ADDITIONAL_SCHEMA_EXTENSIONS,
+    }
+
+
+DEFAULT_EXTENSION_CLASSIFICATIONS: dict[str, tuple[str, str]] = (
+    _build_default_extension_classifications(SUPPORTED_DOC_EXTENSIONS)
+)
 
 # Exact lowercase filename -> (language, category) for manifests, build, and infra files.
 DEFAULT_SPECIAL_FILENAMES: dict[str, tuple[str, str]] = {

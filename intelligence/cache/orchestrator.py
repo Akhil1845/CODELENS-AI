@@ -52,6 +52,7 @@ from intelligence.scanners.manifest_parser import (
     ManifestParseWarning,
     parse_manifests,
 )
+from shared.constants import DEFAULT_MAX_INDEX_FILE_BYTES
 from shared.schemas import TechnologyMatch
 
 
@@ -426,10 +427,16 @@ def collect_incremental_facts(
     enable_cache: bool,
     analyzer_versions: Mapping[str, str] | None = None,
     context_key: str = "default",
+    max_file_bytes: int | None = None,
     manifest_parser: Callable[[list[ScannedFile]], ManifestParseResult] | None = None,
 ) -> IncrementalFactsBundle:
     """Compute/reuse deterministic file-local facts with safe full-analysis fallback."""
     t0 = time.perf_counter()
+    effective_max_bytes = (
+        DEFAULT_MAX_INDEX_FILE_BYTES if max_file_bytes is None else int(max_file_bytes)
+    )
+    if effective_max_bytes < 0:
+        raise ValueError("max_file_bytes must be non-negative.")
     versions = dict(analyzer_versions) if analyzer_versions is not None else dict(ANALYZER_VERSIONS)
     active_manifest_parser = manifest_parser if manifest_parser is not None else parse_manifests
     ordered_files = sorted(
@@ -490,10 +497,18 @@ def collect_incremental_facts(
             warnings=cache_warnings,
         )
 
-    repo_key = compute_repository_id(project_id, project_root, context_key=context_key)
+    effective_context_key = (
+        context_key
+        if effective_max_bytes == DEFAULT_MAX_INDEX_FILE_BYTES
+        else f"{context_key}|max_file_bytes={effective_max_bytes}"
+    )
+    repo_key = compute_repository_id(
+        project_id, project_root, context_key=effective_context_key
+    )
     context_meta = {
         "project_id": project_id,
         "context_key": context_key,
+        "max_file_bytes": str(effective_max_bytes),
     }
     loaded = store.load_repo_cache(
         repo_key,

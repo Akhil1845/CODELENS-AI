@@ -48,6 +48,7 @@ from intelligence.discovery.testing.detector import (
 from intelligence.reports.builder import AnalysisCoverage, build_intelligence_findings
 from intelligence.repository.scanner import RepositoryScanResult, scan_repository
 from intelligence.scanners.manifest_parser import parse_manifests, to_dependency_matches
+from shared.constants import DEFAULT_MAX_INDEX_FILE_BYTES
 from shared.schemas import IntelligenceReport, TechnologyMatch
 from shared.utilities import validate_project_id
 
@@ -223,7 +224,10 @@ class IntelligenceService:
     ) -> tuple[IntelligenceReport, dict[str, str]]:
         pid = validate_project_id(project_id)
         root = Path(project_path).resolve()
-        scan_result = scan_repository(root, max_bytes=max_file_bytes)
+        effective_max_bytes = (
+            DEFAULT_MAX_INDEX_FILE_BYTES if max_file_bytes is None else int(max_file_bytes)
+        )
+        scan_result = scan_repository(root, max_bytes=effective_max_bytes)
         cache_active = self._enable_cache if use_cache is None else use_cache
         store = (
             self._cache_store
@@ -239,6 +243,7 @@ class IntelligenceService:
             enable_cache=cache_active,
             analyzer_versions=self._analyzer_versions,
             context_key=self._context_key,
+            max_file_bytes=effective_max_bytes,
             manifest_parser=parse_manifests,
         )
         files = facts_bundle.ordered_files
