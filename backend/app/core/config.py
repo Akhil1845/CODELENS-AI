@@ -11,6 +11,8 @@ from typing import Any
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from backend.app.core.env_crypto import decrypt_env_value
+
 
 class Settings(BaseSettings):
     """Centralized settings read from environment variables and optional .env file."""
@@ -28,8 +30,14 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
 
     secret_key: str = ""
+    vault_master_key: str = ""
+    vault_master_key_version: int = 1
+    vault_previous_master_keys: dict[int, str] = Field(default_factory=dict)
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
+    auth_register_rate_limit: int = 30
+    auth_reset_rate_limit: int = 5
+    auth_rate_limit_window_seconds: int = 300
     google_oauth_client_id: str = ""
     mail_enabled: bool = False
     mail_host: str = ""
@@ -68,6 +76,8 @@ class Settings(BaseSettings):
     sandbox_enabled: bool = True
     sandbox_docker_image: str = "python:3.12-slim"
     sandbox_timeout_seconds: int = 15
+    sandbox_image_pull_timeout_seconds: int = 180
+    sandbox_auto_pull_missing_images: bool = True
     sandbox_memory_limit: str = "256m"
     sandbox_cpu_limit: str = "0.5"
     sandbox_network_disabled: bool = True
@@ -105,9 +115,60 @@ class Settings(BaseSettings):
         if self.app_env.lower() in {"production", "prod"}:
             if len(self.secret_key) < 32:
                 raise ValueError("SECRET_KEY must contain at least 32 characters in production.")
-        elif not self.secret_key:
-            self.secret_key = secrets.token_urlsafe(48)
+            if len(self.vault_master_key) < 32:
+                raise ValueError(
+                    "VAULT_MASTER_KEY must contain at least 32 characters in production."
+                )
+            if self.vault_master_key == self.secret_key:
+                raise ValueError("VAULT_MASTER_KEY must be distinct from SECRET_KEY.")
+        else:
+            self.ensure_storage_directories()
+            if not self.secret_key:
+                dev_secret_file = self.storage_root / ".secret_dev_key"
+                if dev_secret_file.exists():
+                    self.secret_key = dev_secret_file.read_text(encoding="utf-8").strip()
+                if len(self.secret_key) < 32:
+                    self.secret_key = secrets.token_urlsafe(48)
+                    dev_secret_file.write_text(self.secret_key, encoding="utf-8")
+            if not self.vault_master_key:
+                dev_vault_file = self.storage_root / ".vault_dev_key"
+                if dev_vault_file.exists():
+                    self.vault_master_key = dev_vault_file.read_text(encoding="utf-8").strip()
+                if len(self.vault_master_key) < 32:
+                    self.vault_master_key = secrets.token_urlsafe(48)
+                    dev_vault_file.write_text(self.vault_master_key, encoding="utf-8")
+        if len(self.vault_master_key) < 32:
+            raise ValueError("VAULT_MASTER_KEY must contain at least 32 characters.")
+
+        encrypted_fields = (
+            ("mail_password", "MAIL_PASSWORD"),
+            ("openai_api_key", "OPENAI_API_KEY"),
+            ("anthropic_api_key", "ANTHROPIC_API_KEY"),
+            ("gemini_api_key", "GEMINI_API_KEY"),
+            ("github_token", "GITHUB_TOKEN"),
+            ("database_url", "DATABASE_URL"),
+        )
+        for attr, env_name in encrypted_fields:
+            raw_val = getattr(self, attr)
+            if raw_val:
+                setattr(
+                    self,
+                    attr,
+                    decrypt_env_value(raw_val, master_key=self.vault_master_key, key_name=env_name),
+                )
         return self
+
+    @field_validator("vault_previous_master_keys", mode="before")
+    @classmethod
+    def _parse_previous_keys(cls, value: Any) -> dict[int, str]:
+        if not value:
+            return {}
+        if isinstance(value, str):
+            parsed = json.loads(value.strip())
+            return {int(k): str(v) for k, v in parsed.items()}
+        if isinstance(value, dict):
+            return {int(k): str(v) for k, v in value.items()}
+        return {}
 
     @field_validator("cors_origins", mode="before")
     @classmethod

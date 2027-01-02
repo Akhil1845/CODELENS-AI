@@ -14,12 +14,12 @@ import {
   createProject,
   fetchCurrentUser,
   fetchProjects,
-  getAuthToken,
   logoutRequest,
 } from '../services/api';
 
 interface AppContextValue {
   user: UserProfile | null;
+  authLoading: boolean;
   setUser: (user: UserProfile | null) => void;
   accountMenuOpen: boolean;
   setAccountMenuOpen: (open: boolean) => void;
@@ -77,6 +77,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [projectsLoading, setProjectsLoading] = useState(true);
   const [projectsError, setProjectsError] = useState<string | null>(null);
 
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [healthState, setHealthState] = useState<AsyncHealthState>('loading');
   const [healthServices, setHealthServices] = useState<ServiceHealthItem[]>(initialServices);
   const [healthError, setHealthError] = useState<string | null>(null);
@@ -122,12 +123,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshProjects = useCallback(async () => {
-    if (!getAuthToken()) {
-      setProjects([]);
-      setProjectsError(null);
-      setProjectsLoading(false);
-      return;
-    }
     setProjectsLoading(true);
     setProjectsError(null);
     try {
@@ -172,14 +167,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // Ignore session hydration failure when backend is unreachable
       } finally {
-        await refreshProjects();
+        setAuthLoading(false);
       }
     })();
-  }, [refreshHealth, refreshProjects]);
+  }, [refreshHealth]);
 
   useEffect(() => {
     if (user) {
       void refreshProjects();
+    } else {
+      setProjects([]);
+      setProjectsLoading(false);
     }
   }, [user, refreshProjects]);
 
@@ -222,6 +220,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     <AppContext.Provider
       value={{
         user,
+        authLoading,
         setUser,
         accountMenuOpen,
         setAccountMenuOpen,

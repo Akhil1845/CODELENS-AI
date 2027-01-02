@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent_engine.agents.base_specialist import missing_workspace_output
+from agent_engine.agents.base_specialist import (
+    flatten_finding_evidence,
+    missing_workspace_output,
+    run_blocking,
+)
 from agent_engine.tools.shared_tools import SharedAgentToolbox, get_shared_toolbox
 from shared.contracts.agent_interface import AgentDescriptor, AgentInput, AgentOutput, BaseAgent
 from shared.enums import AgentStatus
@@ -31,12 +35,22 @@ class CodeAnalysisAgent(BaseAgent):
         path = Path(agent_input.project_path or "")
         if not agent_input.project_path or not path.exists():
             return missing_workspace_output(self.descriptor.agent_id, agent_input)
-        report = self.toolbox.code_engine.analyze_project(agent_input.project_id, path)
+        report = await run_blocking(
+            self.toolbox.code_engine.analyze_project, agent_input.project_id, path
+        )
+        if report.errors:
+            status = (
+                AgentStatus.PARTIALLY_COMPLETED if report.files_analyzed > 0 else AgentStatus.FAILED
+            )
+        else:
+            status = AgentStatus.COMPLETED
         return AgentOutput(
             agent_id=self.descriptor.agent_id,
-            status=AgentStatus.COMPLETED,
+            status=status,
             project_id=agent_input.project_id,
             findings=report.findings,
+            evidence=flatten_finding_evidence(report.findings),
+            errors=list(report.errors),
             summary=(
                 f"Analyzed {report.files_analyzed} Python file(s), {len(report.symbols)} symbol(s), "
                 f"avg complexity {report.average_complexity}, max complexity {report.max_complexity}."

@@ -48,6 +48,11 @@ class DockerValidateRequest(BaseModel):
     compose_content: str | None = Field(default=None, max_length=100_000)
 
 
+class KubernetesValidateRequest(BaseModel):
+    project_id: str
+    content: str = Field(min_length=1, max_length=100_000)
+
+
 class ProviderConfigGenerateRequest(BaseModel):
     project_id: str
     provider: str = Field(min_length=1, max_length=40)
@@ -169,6 +174,7 @@ def prepare_deployment(
         environment=payload.environment,
         project_path=workspace if workspace.exists() else None,
     )
+    proposal.details["expires_at"] = get_devops_service().approval_expiry()
     _coordinator.persist_deployment_proposal(
         db,
         project_id=project.id,
@@ -231,6 +237,30 @@ def validate_docker_configs(
         dockerfile_content=payload.dockerfile_content,
         compose_content=payload.compose_content,
     )
+
+
+@router.post("/kubernetes/validate", response_model=dict)
+def validate_kubernetes(
+    payload: KubernetesValidateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    from devops.deployment.iac_validation import validate_kubernetes_manifest
+
+    project = get_accessible_project(db, payload.project_id, current_user)
+    return {"project_id": project.id, **validate_kubernetes_manifest(payload.content)}
+
+
+@router.post("/terraform/validate", response_model=dict)
+def validate_terraform(
+    payload: KubernetesValidateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    from devops.deployment.iac_validation import validate_terraform_syntax
+
+    project = get_accessible_project(db, payload.project_id, current_user)
+    return {"project_id": project.id, **validate_terraform_syntax(payload.content)}
 
 
 @router.post("/config/generate", response_model=dict)
@@ -416,11 +446,19 @@ def decide_deployment_approval(
     # Require owner/maintainer/admin permissions to approve sensitive operations.
     get_accessible_project(db, approval.project_id, current_user, require_manage=True)
 
-    approval.status = payload.decision
-    approval.approved_by = current_user.email
-    approval.decided_at = datetime.now(UTC)
+    details = dict(approval.details or {})
     if payload.comment:
-        approval.details = {**(approval.details or {}), "decision_comment": payload.comment}
+        details["decision_comment"] = payload.comment
+    changed = (
+        db.query(Approval)
+        .filter(Approval.id == approval_id, Approval.status == ApprovalStatus.PENDING.value)
+        .update({Approval.status: payload.decision, Approval.approved_by: current_user.email,
+                 Approval.decided_at: datetime.now(UTC), Approval.details: details},
+                synchronize_session=False)
+    )
+    if changed != 1:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approval is no longer pending.")
     db.commit()
     db.refresh(approval)
 
@@ -465,7 +503,9 @@ def execute_deployment_gate(
     if not deployment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found.")
 
-    approval_id = payload.approval_id or deployment.approval_id
+    if payload.approval_id and payload.approval_id != deployment.approval_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Approval is not linked to this deployment.")
+    approval_id = deployment.approval_id
     approval = (
         db.query(Approval)
         .filter(Approval.id == approval_id, Approval.project_id == project.id)
@@ -475,8 +515,13 @@ def execute_deployment_gate(
     )
 
     action = "rollback" if deployment.provider == "rollback" else "deploy"
-    expected_prefix = f"{action}:{deployment.environment}" if action == "rollback" else f"deploy:{deployment.provider}:{deployment.environment}"
+    expected_prefix = (
+        f"rollback:{deployment.environment}:{(deployment.details or {}).get('target_revision', '')}"
+        if action == "rollback" else f"deploy:{deployment.provider}:{deployment.environment}"
+    )
     approval_details = (approval.details or {}) if approval else {}
+    if approval and (approval.action_type != expected_prefix or not approval_details.get("expires_at")):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Approval binding or expiry is invalid.")
     gate = get_devops_service().evaluate_execution_gate(
         project.id,
         action,
@@ -495,9 +540,18 @@ def execute_deployment_gate(
             detail=gate["reason"],
         )
 
-    # Mark approval consumed to prevent replay on subsequent executions.
+    # Compare-and-set status prevents concurrent requests from consuming the same approval.
     if approval is not None and gate.get("requires_approval"):
-        approval.details = {**approval_details, "consumed": True, "consumed_at": datetime.now(UTC).isoformat()}
+        consumed_details = {**approval_details, "consumed": True, "consumed_at": datetime.now(UTC).isoformat()}
+        changed = (
+            db.query(Approval)
+            .filter(Approval.id == approval.id, Approval.project_id == project.id,
+                    Approval.status == ApprovalStatus.APPROVED.value)
+            .update({Approval.status: "consumed", Approval.details: consumed_details}, synchronize_session=False)
+        )
+        if changed != 1:
+            db.rollback()
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Approval has already been consumed.")
         db.commit()
 
     _record_audit(
@@ -564,3 +618,108 @@ async def run_browser_automation_test(
         },
     )
     return {"project_id": project.id, **result}
+
+
+_CLOUD_PROVIDER_URLS: dict[str, str] = {
+    "vercel": "https://api.vercel.com/v2/user",
+    "render": "https://api.render.com/v1/services?limit=1",
+    "railway": "https://backboard.railway.app/graphql/v2",
+    "neon": "https://console.neon.tech/api/v2/projects?limit=1",
+    "supabase": "https://api.supabase.com/v1/projects",
+}
+
+
+class CloudDeployRequest(BaseModel):
+    project_id: str
+    provider: Literal["vercel", "render", "railway", "neon", "supabase"]
+    environment: str = Field(default="production", max_length=40)
+    approved: bool = False
+    credential_id: str | None = None
+
+
+def _select_cloud_credential(
+    credentials: list[Any], provider: str, project_id: str, credential_id: str | None
+) -> Any | None:
+    return next(
+        (c for c in credentials if c.provider and c.provider.lower() == provider
+         and (not credential_id or c.id == credential_id)
+         and (not c.project_id or c.project_id == project_id)),
+        None,
+    )
+
+
+@router.post("/cloud/deploy", response_model=dict)
+async def deploy_to_cloud_provider(
+    payload: CloudDeployRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Approval-gated, Vault-backed cloud deployment verification for Vercel/Render/Railway/Neon/Supabase."""
+    import httpx
+
+    from backend.app.vault.service import VaultService
+
+    project = get_accessible_project(db, payload.project_id, current_user, require_write=True)
+    if not payload.approved:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Explicit approval (approved=true) is required before contacting {payload.provider}.",
+        )
+
+    vault = VaultService()
+    creds = vault.list_credentials(db, user=current_user, status="active")
+    matched = _select_cloud_credential(creds, payload.provider, project.id, payload.credential_id)
+    if not matched:
+        return {
+            "project_id": project.id,
+            "provider": payload.provider,
+            "deployed": False,
+            "status": "missing_credential",
+            "setup_instructions": (
+                f"Store your {payload.provider.title()} API token in Credential Vault "
+                f"(provider='{payload.provider}') before deploying."
+            ),
+        }
+
+    token = vault.resolve_secret_for_internal_use(db, credential_id=matched.id, user=current_user)
+    url = _CLOUD_PROVIDER_URLS[payload.provider]
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            if payload.provider == "railway":
+                resp = await client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                    json={"query": "{ me { id } }"},
+                )
+            else:
+                resp = await client.get(url, headers={"Authorization": f"Bearer {token}"})
+        verified = 200 <= resp.status_code < 300
+        _record_audit(
+            db,
+            project_id=project.id,
+            actor_id=current_user.email,
+            action="deployment.cloud.verify",
+            resource_type="project",
+            resource_id=project.id,
+            details={"provider": payload.provider, "http_status": resp.status_code, "verified": verified},
+        )
+        return {
+            "project_id": project.id,
+            "provider": payload.provider,
+            "environment": payload.environment,
+            "deployed": False,
+            "provider_verified": verified,
+            "provider_http_status": resp.status_code,
+            "status": "provider_ready" if verified else "provider_auth_failed",
+        }
+    except Exception as exc:
+        return {
+            "project_id": project.id,
+            "provider": payload.provider,
+            "deployed": False,
+            "provider_verified": False,
+            "status": "provider_unreachable",
+            "error": type(exc).__name__,
+        }
+    finally:
+        token = ""

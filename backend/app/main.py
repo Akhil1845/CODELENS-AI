@@ -10,13 +10,17 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.app.api.v1.router import api_v1_router
 from backend.app.core.config import get_settings
+from backend.app.core.redaction import SecretRedactingFilter
 from backend.app.exceptions.handlers import register_exception_handlers
+from backend.app.middleware.csrf import CSRFMiddleware
 from backend.app.middleware.request_context import RequestContextMiddleware
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
+for _handler in logging.getLogger().handlers:
+    _handler.addFilter(SecretRedactingFilter())
 
 
 @asynccontextmanager
@@ -46,6 +50,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    app.add_middleware(CSRFMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

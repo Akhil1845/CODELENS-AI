@@ -1,7 +1,7 @@
 """Persist patch proposals for approval-gated debugging and rollback.
 
-Revision ID: 20261227_0001
-Revises: 20261226_0001
+Revision ID: 20261227_0002
+Revises: 20261227_0001
 Create Date: 2026-12-27
 """
 
@@ -10,8 +10,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "20261227_0001"
-down_revision: str | None = "20261226_0001"
+revision: str = "20261227_0002"
+down_revision: str | None = "20261227_0001"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

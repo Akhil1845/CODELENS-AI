@@ -740,6 +740,25 @@ def test_deployment_and_github_endpoints_auth_and_approval_gates(tmp_path: Path)
         assert exec_ok.json()["approval_verified"] is True
         assert exec_ok.json()["deployed"] is False
 
+        replay = client.post(
+            "/api/v1/deployment/execute",
+            headers=headers,
+            json={"project_id": project_id, "deployment_id": deployment_id},
+        )
+        assert replay.status_code == 403
+        reapprove = client.post(
+            f"/api/v1/deployment/approvals/{approval_id}/decide",
+            headers=headers,
+            json={"decision": "approved"},
+        )
+        assert reapprove.status_code == 409
+        wrong_approval = client.post(
+            "/api/v1/deployment/execute",
+            headers=headers,
+            json={"project_id": project_id, "deployment_id": deployment_id, "approval_id": "other"},
+        )
+        assert wrong_approval.status_code == 403
+
         # SSRF blocked on browser-test endpoint.
         bt = client.post(
             "/api/v1/deployment/browser-test",

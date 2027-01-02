@@ -1,9 +1,10 @@
-"""Registers all 14 CodeLens AI specialist agents into the central AgentRegistry."""
+"""Registers all 15 CodeLens AI specialist agents into the central AgentRegistry."""
 
 from __future__ import annotations
 
 from agent_engine.agents.agent_discovery.agent import AgentDiscoveryAgent
 from agent_engine.agents.code_analysis.agent import CodeAnalysisAgent
+from agent_engine.agents.code_generation.agent import CodeGenerationAgent
 from agent_engine.agents.code_review.agent import CodeReviewAgent
 from agent_engine.agents.debugging.agent import DebuggingAgent
 from agent_engine.agents.devops.agent import DevOpsAgent
@@ -34,6 +35,7 @@ def register_default_agents(registry: AgentRegistry | None = None) -> AgentRegis
         TestingAgent(),
         DocumentationAgent(),
         ProjectGenerationAgent(),
+        CodeGenerationAgent(),
         CodeReviewAgent(),
         RefactoringAgent(),
         DevOpsAgent(),

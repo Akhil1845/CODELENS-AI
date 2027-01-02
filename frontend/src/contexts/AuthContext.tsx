@@ -9,38 +9,25 @@ interface AuthUser {
 
 interface AuthContextValue {
   user: AuthUser | null;
-  token: string | null;
-  setSession: (token: string, user: AuthUser) => void;
+  setSession: (user: AuthUser) => void;
   logout: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [token, setToken] = useState<string | null>(() =>
-    localStorage.getItem("codelens_token")
-  );
-  const [user, setUser] = useState<AuthUser | null>(() => {
-    const raw = localStorage.getItem("codelens_user");
-    return raw ? (JSON.parse(raw) as AuthUser) : null;
-  });
+  const [user, setUser] = useState<AuthUser | null>(null);
 
-  const setSession = (nextToken: string, nextUser: AuthUser) => {
-    localStorage.setItem("codelens_token", nextToken);
-    localStorage.setItem("codelens_user", JSON.stringify(nextUser));
-    setToken(nextToken);
+  const setSession = (nextUser: AuthUser) => {
     setUser(nextUser);
   };
 
   const logout = () => {
-    localStorage.removeItem("codelens_token");
-    localStorage.removeItem("codelens_user");
-    setToken(null);
     setUser(null);
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, setSession, logout }}>
+    <AuthContext.Provider value={{ user, setSession, logout }}>
       {children}
     </AuthContext.Provider>
   );

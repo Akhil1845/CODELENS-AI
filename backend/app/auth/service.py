@@ -379,8 +379,16 @@ class AuthService:
                 raise SecurityBoundaryError(
                     "Too many failed login attempts. Please try again in 5 minutes."
                 )
-        except (RedisError, AttributeError):
-            pass
+        except (RedisError, AttributeError) as exc:
+            from backend.app.core.config import get_settings
+
+            if get_settings().app_env.lower() in {"production", "prod"}:
+                from fastapi import HTTPException, status
+
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Authentication rate-limit service is temporarily unavailable.",
+                ) from exc
 
         user = db.query(User).filter(User.email == normalized_email).first()
         if not user or not verify_password(password, user.hashed_password):

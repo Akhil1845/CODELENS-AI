@@ -77,3 +77,43 @@ def run_workflow_task(
         raise
     finally:
         db.close()
+
+
+@celery_app.task(name="codelens.jobs.analyze_intelligence")
+def run_intelligence_analysis_task(
+    job_id: str, project_id: str, project_path: str, max_file_bytes: int | None = None
+) -> dict[str, Any]:
+    """Celery task that runs Project Intelligence asynchronously and persists the report."""
+    from backend.app.models.entities import Project
+    from backend.app.services.orchestration_bridge import BackendModuleCoordinator
+    from intelligence.service import get_intelligence_service
+
+    session_factory = get_session_factory()
+    db = session_factory()
+    try:
+        job = db.query(BackgroundJob).filter(BackgroundJob.id == job_id).first()
+        if job:
+            job.status = JobStatus.RUNNING.value
+            db.commit()
+
+        report = get_intelligence_service().analyze_project(
+            project_id, project_path, max_file_bytes=max_file_bytes
+        )
+        project = db.query(Project).filter(Project.id == project_id).first()
+        if project:
+            BackendModuleCoordinator().persist_intelligence_report(db, project, report)
+        payload = report.model_dump(mode="json")
+
+        if job:
+            job.status = JobStatus.COMPLETED.value
+            job.result = payload
+            db.commit()
+        return payload
+    except Exception as exc:
+        if job := db.query(BackgroundJob).filter(BackgroundJob.id == job_id).first():
+            job.status = JobStatus.FAILED.value
+            job.error_message = f"{type(exc).__name__}: {exc}"
+            db.commit()
+        raise
+    finally:
+        db.close()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from redis.exceptions import RedisError
 from sqlalchemy import or_
@@ -25,14 +25,16 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def get_optional_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User | None:
-    """Resolve authenticated user when Bearer token is present, otherwise None."""
-    if not credentials:
+    """Resolve authenticated user from Bearer header or HttpOnly session cookie."""
+    token = credentials.credentials if credentials else request.cookies.get("codelens_access_token")
+    if not token:
         return None
     try:
-        payload = decode_access_token(credentials.credentials)
+        payload = decode_access_token(token)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

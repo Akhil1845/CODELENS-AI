@@ -2,29 +2,33 @@
 
 from __future__ import annotations
 
-from agent_engine.agents.base_specialist import IntelligenceSubsetAgent, flatten_evidence
+from agent_engine.agents.base_specialist import (
+    IntelligenceSubsetAgent,
+    flatten_evidence,
+    missing_workspace_output,
+    run_blocking,
+)
+from agent_engine.tools.shared_tools import SharedAgentToolbox
 from shared.contracts.agent_interface import AgentInput, AgentOutput
 from shared.enums import AgentStatus
 
 
 class TechnologyDetectionAgent(IntelligenceSubsetAgent):
-    def __init__(self) -> None:
+    def __init__(self, toolbox: SharedAgentToolbox | None = None) -> None:
         super().__init__(
             agent_id="technology_detection",
             name="Technology Detection Agent",
             description="Identifies languages, frameworks, dependencies, databases, and infra.",
             owner_module="intelligence",
             depends_on=["project_analysis"],
+            toolbox=toolbox,
         )
 
     async def run(self, agent_input: AgentInput) -> AgentOutput:
-        report = self.resolve_intelligence(agent_input)
-        matches = (
-            report.languages
-            + report.frameworks
-            + report.databases
-            + report.infrastructure
-        )
+        if not self.has_cached_or_workspace(agent_input):
+            return missing_workspace_output(self.descriptor.agent_id, agent_input)
+        report = await run_blocking(self.resolve_intelligence, agent_input)
+        matches = report.languages + report.frameworks + report.databases + report.infrastructure
         return AgentOutput(
             agent_id=self.descriptor.agent_id,
             status=AgentStatus.COMPLETED,

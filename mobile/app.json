@@ -1,0 +1,11 @@
+{
+  "expo": {
+    "name": "CodeLens AI",
+    "slug": "codelens-ai-mobile",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "platforms": ["ios", "android"],
+    "ios": { "bundleIdentifier": "ai.codelens.mobile" },
+    "android": { "package": "ai.codelens.mobile" }
+  }
+}

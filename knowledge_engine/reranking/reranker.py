@@ -15,9 +15,9 @@ class HybridReranker:
     def rerank(
         self, query: str, chunks: list[RetrievalChunk], *, top_k: int = 5
     ) -> list[RetrievalChunk]:
-        if not chunks:
+        if not chunks or not query or not query.strip() or top_k <= 0:
             return []
-        query_lower = query.lower()
+        query_lower = query.strip().lower()
         query_terms = {t.lower() for t in _TOKEN_RE.findall(query) if len(t) > 2}
 
         rescored: list[RetrievalChunk] = []

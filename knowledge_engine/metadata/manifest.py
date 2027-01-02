@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 from shared.utilities import safe_resolve_path, validate_project_id
+
+logger = logging.getLogger(__name__)
 
 
 class IndexManifestStore:
@@ -23,7 +26,12 @@ class IndexManifestStore:
         path = self._manifest_path(project_id)
         if not path.exists():
             return {}
-        return dict(json.loads(path.read_text(encoding="utf-8")))
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return dict(data) if isinstance(data, dict) else {}
+        except Exception as exc:
+            logger.warning("Corrupted manifest for project %s ignored: %s", project_id, exc)
+            return {}
 
     def save(self, project_id: str, data: dict[str, dict[str, str]]) -> None:
         path = self._manifest_path(project_id)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import shutil
@@ -96,19 +97,13 @@ def run_owasp_pattern_checks(project_id: str, project_path: Path) -> list[Findin
 def run_bandit_scanner(project_id: str, project_path: Path) -> tuple[bool, list[Finding], str | None]:
     """Execute Bandit static analyzer if available, returning actual findings or unavailability reason."""
     bandit_cmd = shutil.which("bandit")
+    if not bandit_cmd:
+        venv_bandit = Path(sys.executable).parent / ("bandit.exe" if sys.platform == "win32" else "bandit")
+        if venv_bandit.exists():
+            bandit_cmd = str(venv_bandit)
+    if not bandit_cmd and importlib.util.find_spec("bandit") is None:
+        return False, [], "Bandit module/CLI is not installed."
     cmd = [bandit_cmd] if bandit_cmd else [sys.executable, "-m", "bandit"]
-    try:
-        probe = subprocess.run(  # noqa: S603
-            [*cmd, "--version"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        if probe.returncode != 0:
-            return False, [], "Bandit module/CLI is not installed."
-    except Exception as exc:
-        return False, [], f"Bandit check failed: {exc}"
 
     try:
         proc = subprocess.run(  # noqa: S603

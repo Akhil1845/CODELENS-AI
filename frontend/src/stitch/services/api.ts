@@ -1,14 +1,18 @@
 import { STATIC_SERVICES } from '../constants/product';
 import {
   AgentRuntimeItem,
+  ApprovalItem,
   AsyncHealthState,
+  AuditLogItem,
   BackgroundJobItem,
   HealthStatus,
   OrganizationItem,
   OrganizationMemberItem,
   ProjectItem,
+  QuotaItem,
   ServiceHealthItem,
   UserProfile,
+  VaultCredentialItem,
 } from '../types';
 
 /**
@@ -19,33 +23,26 @@ export const API_BASE_URL =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '') ||
   '/api/v1';
 
-export const AUTH_TOKEN_KEY = 'codelens_token';
+export const CSRF_COOKIE_NAME = 'codelens_csrf';
 
-export function getAuthToken(): string | null {
+export function getCsrfToken(): string | null {
   try {
-    return localStorage.getItem(AUTH_TOKEN_KEY) ?? sessionStorage.getItem(AUTH_TOKEN_KEY);
+    const match = document.cookie
+      .split('; ')
+      .find((row) => row.startsWith(`${CSRF_COOKIE_NAME}=`));
+    return match ? decodeURIComponent(match.split('=').slice(1).join('=')) : null;
   } catch {
     return null;
   }
 }
 
-export function setAuthToken(token: string | null, persistent = true): void {
-  try {
-    if (!token) {
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-      sessionStorage.removeItem(AUTH_TOKEN_KEY);
-      return;
-    }
-    if (persistent) {
-      localStorage.setItem(AUTH_TOKEN_KEY, token);
-      sessionStorage.removeItem(AUTH_TOKEN_KEY);
-    } else {
-      sessionStorage.setItem(AUTH_TOKEN_KEY, token);
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-    }
-  } catch {
-    // Ignore storage errors in restricted environments
+function buildMutationHeaders(base?: HeadersInit): Headers {
+  const headers = new Headers(base);
+  const csrf = getCsrfToken();
+  if (csrf && !headers.has('X-CSRF-Token')) {
+    headers.set('X-CSRF-Token', csrf);
   }
+  return headers;
 }
 
 export type ApiErrorKind = 'unreachable' | 'unauthorized' | 'conflict' | 'http' | 'not_implemented';
@@ -64,13 +61,11 @@ export class ApiError extends Error {
 
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const url = `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
-  const headers = new Headers(init.headers);
+  const method = (init.method || 'GET').toUpperCase();
+  const isMutation = !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  const headers = isMutation ? buildMutationHeaders(init.headers) : new Headers(init.headers);
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
-  }
-  const token = getAuthToken();
-  if (token && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${token}`);
   }
 
   let response: Response;
@@ -302,9 +297,6 @@ export async function loginRequest(
     method: 'POST',
     body: JSON.stringify({ email, password, remember_me: rememberMe }),
   });
-  if (typeof data.access_token === 'string' && data.access_token) {
-    setAuthToken(data.access_token, rememberMe);
-  }
   const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
   return mapUserProfile(userObj, email, email);
 }
@@ -324,23 +316,16 @@ export async function registerRequest(payload: {
       google_signup_token: payload.google_signup_token,
     }),
   });
-  if (typeof data.access_token === 'string' && data.access_token) {
-    setAuthToken(data.access_token);
-  }
   const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
   return mapUserProfile(userObj, payload.name, payload.email);
 }
 
 export async function fetchCurrentUser(): Promise<UserProfile | null> {
-  if (!getAuthToken()) {
-    return null;
-  }
   try {
     const data = await requestJson<Record<string, unknown>>('/users/me');
     return mapUserProfile(data);
   } catch (err) {
     if (err instanceof ApiError && err.kind === 'unauthorized') {
-      setAuthToken(null);
       return null;
     }
     throw err;
@@ -376,9 +361,6 @@ export async function googleSignInRequest(
       email: typeof data.email === 'string' ? data.email : '',
       fullName: typeof data.full_name === 'string' ? data.full_name : '',
     };
-  }
-  if (typeof data.access_token === 'string' && data.access_token) {
-    setAuthToken(data.access_token);
   }
   const userObj = (data.user as Record<string, unknown> | undefined) ?? data;
   return { status: 'authenticated', user: mapUserProfile(userObj) };
@@ -423,19 +405,15 @@ export async function changePassword(
 }
 
 export async function logoutRequest(): Promise<void> {
-  const token = getAuthToken();
-  if (token) {
-    try {
-      await fetch(`${API_BASE_URL}/auth/logout`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-    } catch {
-      // Clear local session even if backend is unreachable
-    }
+  try {
+    await fetch(`${API_BASE_URL}/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildMutationHeaders(),
+    });
+  } catch {
+    // Clear local session even if backend is unreachable
   }
-  setAuthToken(null);
 }
 
 function normalizeProjectStatus(raw: unknown): string | undefined {
@@ -513,17 +491,12 @@ export async function createProject(input: {
     const projectId = String(created.id ?? '');
     const formData = new FormData();
     formData.append('file', input.zipFile);
-    const token = getAuthToken();
-    const uploadHeaders = new Headers();
-    if (token) {
-      uploadHeaders.set('Authorization', `Bearer ${token}`);
-    }
     const uploadResp = await fetch(
       `${API_BASE_URL}/projects/${encodeURIComponent(projectId)}/upload`,
       {
         method: 'POST',
         credentials: 'include',
-        headers: uploadHeaders,
+        headers: buildMutationHeaders(),
         body: formData,
       }
     );
@@ -661,6 +634,215 @@ export async function fetchBackgroundJob(jobId: string): Promise<BackgroundJobIt
   return mapBackgroundJob(data);
 }
 
+function mapVaultCredential(item: Record<string, unknown>): VaultCredentialItem {
+  return {
+    id: String(item.id ?? ''),
+    name: typeof item.name === 'string' ? item.name : '',
+    credentialType: typeof item.credential_type === 'string' ? item.credential_type : '',
+    provider: typeof item.provider === 'string' ? item.provider : undefined,
+    scope: typeof item.scope === 'string' ? item.scope : 'user',
+    maskedValue: typeof item.masked_value === 'string' ? item.masked_value : '****',
+    keyVersion: typeof item.key_version === 'number' ? item.key_version : 1,
+    status: typeof item.status === 'string' ? item.status : 'active',
+    lastRotatedAt: typeof item.last_rotated_at === 'string' ? item.last_rotated_at : undefined,
+    createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+  };
+}
+
+export async function fetchVaultCredentials(): Promise<VaultCredentialItem[]> {
+  const data = await requestJson<unknown>('/vault');
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((i): i is Record<string, unknown> => Boolean(i && typeof i === 'object'))
+    .map(mapVaultCredential);
+}
+
+export async function createVaultCredential(payload: {
+  name: string;
+  credential_type: string;
+  secret_value: string;
+  provider?: string;
+  scope?: 'user' | 'project' | 'organization';
+  project_id?: string;
+}): Promise<VaultCredentialItem> {
+  const data = await requestJson<Record<string, unknown>>('/vault', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return mapVaultCredential(data);
+}
+
+export async function rotateVaultCredential(
+  credentialId: string,
+  secretValue: string
+): Promise<VaultCredentialItem> {
+  const data = await requestJson<Record<string, unknown>>(
+    `/vault/${encodeURIComponent(credentialId)}/rotate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ secret_value: secretValue }),
+    }
+  );
+  return mapVaultCredential(data);
+}
+
+export async function revokeVaultCredential(
+  credentialId: string,
+  reason?: string
+): Promise<VaultCredentialItem> {
+  const data = await requestJson<Record<string, unknown>>(
+    `/vault/${encodeURIComponent(credentialId)}/revoke`,
+    {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }
+  );
+  return mapVaultCredential(data);
+}
+
+export async function deleteVaultCredential(credentialId: string): Promise<void> {
+  const resp = await fetch(`${API_BASE_URL}/vault/${encodeURIComponent(credentialId)}`, {
+    method: 'DELETE',
+    credentials: 'include',
+    headers: buildMutationHeaders(),
+  });
+  if (!resp.ok) {
+    throw new ApiError(`Delete failed (${resp.status})`, 'http', resp.status);
+  }
+}
+
+export async function testVaultCredential(
+  credentialId: string
+): Promise<{ id: string; status: string; verified: boolean; masked_value: string; message: string }> {
+  return requestJson(`/vault/${encodeURIComponent(credentialId)}/test`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export interface SystemSmtpStatus {
+  configured: boolean;
+  provider: string;
+  status: string;
+  sender_email?: string;
+  masked_password?: string;
+  key_version?: number;
+  last_verified_at?: string | null;
+  last_rotated_at?: string | null;
+}
+
+export async function fetchSystemSmtpStatus(): Promise<SystemSmtpStatus> {
+  return requestJson<SystemSmtpStatus>('/vault/system/smtp');
+}
+
+export async function configureSystemSmtp(payload: {
+  sender_email: string;
+  app_password: string;
+  verify_smtp?: boolean;
+  test_recipient?: string;
+}): Promise<SystemSmtpStatus> {
+  return requestJson<SystemSmtpStatus>('/vault/system/smtp', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function testSystemSmtp(
+  testRecipient?: string
+): Promise<{ verified: boolean; sender_email: string; last_verified_at?: string | null }> {
+  return requestJson('/vault/system/smtp/test', {
+    method: 'POST',
+    body: JSON.stringify(testRecipient ? { test_recipient: testRecipient } : {}),
+  });
+}
+
+function mapApproval(item: Record<string, unknown>): ApprovalItem {
+  return {
+    id: String(item.id ?? ''),
+    projectId: typeof item.project_id === 'string' ? item.project_id : '',
+    actionType: typeof item.action_type === 'string' ? item.action_type : '',
+    status: typeof item.status === 'string' ? item.status : 'pending',
+    requestedBy: typeof item.requested_by === 'string' ? item.requested_by : '',
+    approvedBy: typeof item.approved_by === 'string' ? item.approved_by : undefined,
+    resourceId: typeof item.resource_id === 'string' ? item.resource_id : undefined,
+    decisionReason: typeof item.decision_reason === 'string' ? item.decision_reason : undefined,
+    createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+  };
+}
+
+export async function fetchApprovals(statusFilter?: string): Promise<ApprovalItem[]> {
+  const query = statusFilter && statusFilter !== 'all' ? `?status=${encodeURIComponent(statusFilter)}` : '';
+  const data = await requestJson<unknown>(`/approvals${query}`);
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((i): i is Record<string, unknown> => Boolean(i && typeof i === 'object'))
+    .map(mapApproval);
+}
+
+export async function decideApproval(
+  approvalId: string,
+  decision: 'approve' | 'reject',
+  reason?: string
+): Promise<ApprovalItem> {
+  const data = await requestJson<Record<string, unknown>>(
+    `/approvals/${encodeURIComponent(approvalId)}/${decision}`,
+    {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }
+  );
+  return mapApproval(data);
+}
+
+export async function fetchAuditLogs(): Promise<AuditLogItem[]> {
+  const data = await requestJson<unknown>('/audit');
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((i): i is Record<string, unknown> => Boolean(i && typeof i === 'object'))
+    .map((item) => ({
+      id: String(item.id ?? ''),
+      projectId: typeof item.project_id === 'string' ? item.project_id : undefined,
+      actorId: typeof item.actor_id === 'string' ? item.actor_id : undefined,
+      action: typeof item.action === 'string' ? item.action : '',
+      resourceType: typeof item.resource_type === 'string' ? item.resource_type : '',
+      resourceId: typeof item.resource_id === 'string' ? item.resource_id : undefined,
+      createdAt: typeof item.created_at === 'string' ? item.created_at : undefined,
+    }));
+}
+
+export async function downloadAuditExport(format: 'json' | 'csv'): Promise<void> {
+  const resp = await fetch(`${API_BASE_URL}/audit/export?format=${format}`, {
+    credentials: 'include',
+  });
+  if (!resp.ok) {
+    throw new ApiError(`Audit export failed (${resp.status})`, 'http', resp.status);
+  }
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `codelens-audit.${format}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+export async function fetchMyQuotas(): Promise<QuotaItem[]> {
+  const data = await requestJson<unknown>('/quotas/me');
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((i): i is Record<string, unknown> => Boolean(i && typeof i === 'object'))
+    .map((item) => ({
+      id: String(item.id ?? ''),
+      scope: typeof item.scope === 'string' ? item.scope : 'user',
+      metric: typeof item.metric === 'string' ? item.metric : '',
+      limitValue: typeof item.limit_value === 'number' ? item.limit_value : 0,
+      usedValue: typeof item.used_value === 'number' ? item.used_value : 0,
+      remainingValue: typeof item.remaining_value === 'number' ? item.remaining_value : 0,
+    }));
+}
+
 export async function fetchAgents(): Promise<AgentRuntimeItem[]> {
   const data = await requestJson<unknown>('/agents/registry');
   if (!Array.isArray(data)) {
@@ -702,6 +884,61 @@ export async function triggerAgentRun(
   };
 }
 
+export async function triggerAllAgentsRun(
+  agentIds: string[],
+  projectId?: string
+): Promise<Record<string, AgentRuntimeItem>> {
+  if (!projectId) {
+    throw new ApiError('Import or select a project before running agents.', 'http', 400);
+  }
+  const data = await requestJson<Record<string, unknown>>('/agents/run', {
+    method: 'POST',
+    body: JSON.stringify({
+      project_id: projectId,
+      instruction: `Run ${agentIds.length} workspace agents`,
+      agents: agentIds,
+    }),
+  });
+  const now = new Date().toLocaleTimeString();
+  const outputs =
+    data && typeof data === 'object' && data.agent_outputs && typeof data.agent_outputs === 'object'
+      ? (data.agent_outputs as Record<string, Record<string, unknown>>)
+      : {};
+  const result: Record<string, AgentRuntimeItem> = {};
+  for (const id of agentIds) {
+    const out = outputs[id];
+    result[id] = {
+      id,
+      status:
+        out && typeof out.status === 'string'
+          ? out.status
+          : typeof data?.status === 'string'
+            ? data.status
+            : 'completed',
+      lastRun: now,
+    };
+  }
+  return result;
+}
+
+export async function registerCustomAgent(payload: {
+  name: string;
+  description: string;
+  capabilities?: string[];
+}): Promise<AgentRuntimeItem> {
+  const data = await requestJson<Record<string, unknown>>('/agents/registry', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    id: String(data.agent_id ?? ''),
+    name: typeof data.name === 'string' ? data.name : String(data.agent_id ?? ''),
+    description: typeof data.description === 'string' ? data.description : undefined,
+    scope: typeof data.owner_module === 'string' ? data.owner_module : undefined,
+    status: 'Idle',
+  };
+}
+
 export async function generateArtifact(input: {
   projectId: string;
   templateId: string;
@@ -714,4 +951,110 @@ export async function generateArtifact(input: {
     filename: typeof data.filename === 'string' ? data.filename : undefined,
     content: typeof data.content === 'string' ? data.content : '',
   };
+}
+
+export interface GeneratedProjectResponse {
+  project_name: string;
+  slug: string;
+  stack: string;
+  include_database: boolean;
+  entry_command: string;
+  files: Array<{ path: string; language: string; content: string }>;
+  verified: boolean;
+  verification_status: string;
+  verification_exit_code?: number | null;
+  verification_stdout: string;
+  verification_stderr: string;
+  verification_error?: string | null;
+}
+
+export async function generateProject(input: {
+  project_name: string;
+  description: string;
+  stack?: 'auto' | 'python-fastapi' | 'node-express';
+  verify_in_sandbox?: boolean;
+}): Promise<GeneratedProjectResponse> {
+  return requestJson<GeneratedProjectResponse>('/generator/project', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function downloadGeneratedProjectZip(input: {
+  project_name: string;
+  description: string;
+  stack?: 'auto' | 'python-fastapi' | 'node-express';
+}): Promise<Blob> {
+  const headers = buildMutationHeaders({ 'Content-Type': 'application/json' });
+  const res = await fetch(`${API_BASE_URL}/generator/project/download`, {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body: JSON.stringify({ ...input, verify_in_sandbox: false }),
+  });
+  if (!res.ok) {
+    throw new ApiError(`Download failed (${res.status})`, 'http', res.status);
+  }
+  return res.blob();
+}
+
+export interface FeatureFlagItem {
+  id: string;
+  key: string;
+  description: string;
+  environment: string;
+  enabled: boolean;
+  rollout_percentage: number;
+  project_id: string | null;
+}
+
+export async function fetchFeatureFlags(projectId?: string): Promise<FeatureFlagItem[]> {
+  const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+  return requestJson<FeatureFlagItem[]>(`/flags${qs}`);
+}
+
+export async function createFeatureFlag(input: {
+  key: string;
+  description?: string;
+  environment?: 'development' | 'staging' | 'production';
+  enabled?: boolean;
+  rollout_percentage?: number;
+  project_id?: string;
+}): Promise<FeatureFlagItem> {
+  return requestJson<FeatureFlagItem>('/flags', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function toggleFeatureFlag(flagId: string, enabled: boolean): Promise<FeatureFlagItem> {
+  return requestJson<FeatureFlagItem>(`/flags/${encodeURIComponent(flagId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export async function deleteFeatureFlag(flagId: string): Promise<void> {
+  await requestJson<unknown>(`/flags/${encodeURIComponent(flagId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export interface GeneratedUiResponse {
+  component_name: string;
+  filename: string;
+  test_filename: string;
+  tsx_code: string;
+  test_code: string;
+}
+
+export async function generateUiComponent(input: {
+  component_name: string;
+  prompt: string;
+  design_notes?: string;
+}): Promise<GeneratedUiResponse> {
+  return requestJson<GeneratedUiResponse>('/generator/ui', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
 }

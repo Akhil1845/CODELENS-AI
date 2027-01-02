@@ -1,0 +1,225 @@
+# Hardened Production Docker Compose for CodeLens AI
+# Usage:
+#   docker compose -f docker-compose.prod.yml up -d --build
+# Requires a populated .env file with POSTGRES_PASSWORD, SECRET_KEY, VAULT_MASTER_KEY, and CODELENS_DOMAIN.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: codelens-prod-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-codelens}
+      POSTGRES_USER: ${POSTGRES_USER:-codelens}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+    volumes:
+      - pg_prod_data:/var/lib/postgresql/data
+      - ./infrastructure/database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - backend_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-codelens} -d ${POSTGRES_DB:-codelens}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+
+  redis:
+    image: redis:7-alpine
+    container_name: codelens-prod-redis
+    restart: unless-stopped
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    volumes:
+      - redis_prod_data:/data
+      - ./infrastructure/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    networks:
+      - backend_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+
+  chromadb:
+    image: chromadb/chroma:0.5.20
+    container_name: codelens-prod-chromadb
+    restart: unless-stopped
+    volumes:
+      - chroma_prod_data:/chroma/chroma
+    networks:
+      - backend_net
+    security_opt:
+      - no-new-privileges:true
+
+  # Least-privilege Docker API proxy: prevents unrestricted /var/run/docker.sock access in app containers.
+  sandbox-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    container_name: codelens-prod-sandbox-proxy
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      IMAGES: 1
+      POST: 1
+      INFO: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 0
+      AUTH: 0
+      BUILD: 0
+      COMMIT: 0
+      CONFIGS: 0
+      DISTRIBUTION: 0
+      EXEC: 0
+      GRPC: 0
+      NETWORKS: 0
+      NODES: 0
+      PLUGINS: 0
+      SECRETS: 0
+      SERVICES: 0
+      SESSION: 0
+      SWARM: 0
+      SYSTEM: 0
+      TASKS: 0
+      VOLUMES: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - sandbox_net
+    security_opt:
+      - no-new-privileges:true
+
+  backend:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.backend
+    container_name: codelens-prod-backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}
+      VAULT_MASTER_KEY: ${VAULT_MASTER_KEY:?VAULT_MASTER_KEY must be set in .env}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-codelens}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-codelens}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: 8000
+      DOCKER_HOST: tcp://sandbox-proxy:2375
+    volumes:
+      - ./storage:/app/storage
+    networks:
+      - backend_net
+      - sandbox_net
+      - edge_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chromadb:
+        condition: service_started
+      sandbox-proxy:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/v1/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+
+  worker:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.backend
+    container_name: codelens-prod-worker
+    restart: unless-stopped
+    command: ["celery", "-A", "backend.app.jobs.celery_app:celery_app", "worker", "--loglevel=info"]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      APP_DEBUG: "false"
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in .env}
+      VAULT_MASTER_KEY: ${VAULT_MASTER_KEY:?VAULT_MASTER_KEY must be set in .env}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-codelens}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-codelens}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: 8000
+      DOCKER_HOST: tcp://sandbox-proxy:2375
+    volumes:
+      - ./storage:/app/storage
+    networks:
+      - backend_net
+      - sandbox_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      sandbox-proxy:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+
+  frontend:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.frontend
+    container_name: codelens-prod-frontend
+    restart: unless-stopped
+    environment:
+      VITE_API_BASE_URL: https://${CODELENS_DOMAIN:-localhost}/api/v1
+    networks:
+      - edge_net
+    depends_on:
+      backend:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: codelens-prod-caddy
+    restart: unless-stopped
+    environment:
+      CODELENS_DOMAIN: ${CODELENS_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infrastructure/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - edge_net
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  backend_net:
+    internal: true
+  sandbox_net:
+    internal: true
+  edge_net:
+    driver: bridge
+
+volumes:
+  pg_prod_data:
+  redis_prod_data:
+  chroma_prod_data:
+  caddy_data:
+  caddy_config:

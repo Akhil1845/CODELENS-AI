@@ -1,21 +1,29 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useApp } from '@/stitch/context/AppContext';
 import {
   addOrganizationMember,
   ApiError,
   createOrganization,
+  fetchAuditLogs,
   fetchOrganizationMembers,
   fetchOrganizations,
 } from '@/stitch/services/api';
-import { OrganizationItem, OrganizationMemberItem } from '@/stitch/types';
+import { codelensApi } from '@/services/api';
+import { AuditLogItem, OrganizationItem, OrganizationMemberItem, ProjectItem } from '@/stitch/types';
 
 const ROLE_OPTIONS = ['developer', 'reviewer', 'viewer', 'maintainer', 'admin'];
 
 export function OrganizationsPage() {
-  const { user, openSignInDialog } = useApp();
+  const { user, projects, openSignInDialog } = useApp();
   const [orgs, setOrgs] = useState<OrganizationItem[]>([]);
   const [selectedOrgId, setSelectedOrgId] = useState<string>('');
   const [members, setMembers] = useState<OrganizationMemberItem[]>([]);
+  const [selectedProject, setSelectedProject] = useState<ProjectItem | null>(null);
+  const [projectLogs, setProjectLogs] = useState<AuditLogItem[]>([]);
+  const [projectReleases, setProjectReleases] = useState<Array<{ id: string; version: string; title: string; status: string }>>([]);
+  const [projectComments, setProjectComments] = useState<Array<{ id: string; file_path?: string; body: string; resolved: boolean }>>([]);
+  const [loadingUpdates, setLoadingUpdates] = useState(false);
   const [loadingOrgs, setLoadingOrgs] = useState(false);
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +89,23 @@ export function OrganizationsPage() {
       setMembers([]);
     }
   }, [selectedOrgId, loadMembers]);
+
+  const handleSelectProject = async (project: ProjectItem) => {
+    setSelectedProject(project);
+    setLoadingUpdates(true);
+    try {
+      const [allLogs, releases, comments] = await Promise.all([
+        fetchAuditLogs().catch(() => []),
+        codelensApi.listReleases(project.id).catch(() => []),
+        codelensApi.listComments(project.id).catch(() => []),
+      ]);
+      setProjectLogs(allLogs.filter((l) => l.projectId === project.id));
+      setProjectReleases(releases);
+      setProjectComments(comments);
+    } finally {
+      setLoadingUpdates(false);
+    }
+  };
 
   if (!user) {
     return (
@@ -298,18 +323,19 @@ export function OrganizationsPage() {
                   <th className="px-md font-medium">Name</th>
                   <th className="px-md font-medium">Email</th>
                   <th className="px-md font-medium">Role</th>
+                  <th className="px-md font-medium">Active Project</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border font-body text-body-sm">
                 {loadingMembers ? (
                   <tr>
-                    <td colSpan={3} className="px-md py-md text-center text-on-surface-muted">
+                    <td colSpan={4} className="px-md py-md text-center text-on-surface-muted">
                       Loading members...
                     </td>
                   </tr>
                 ) : members.length === 0 ? (
                   <tr>
-                    <td colSpan={3} className="px-md py-md text-center text-on-surface-muted">
+                    <td colSpan={4} className="px-md py-md text-center text-on-surface-muted">
                       {selectedOrg ? 'No members found.' : 'Select an organization first.'}
                     </td>
                   </tr>
@@ -327,12 +353,110 @@ export function OrganizationsPage() {
                           {m.role}
                         </span>
                       </td>
+                      <td className="px-md">
+                        {projects.length === 0 ? (
+                          <span className="text-on-surface-muted">No project assigned</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-xs">
+                            {projects.map((p) => (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => {
+                                  void handleSelectProject(p);
+                                }}
+                                className="text-accent-text hover:underline font-label text-label-sm"
+                              >
+                                {p.name}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </td>
                     </tr>
                   ))
                 )}
               </tbody>
             </table>
           </div>
+
+          {selectedProject && (
+            <div className="border border-border rounded bg-canvas p-md flex flex-col gap-sm">
+              <div className="flex flex-wrap items-center justify-between gap-sm">
+                <div>
+                  <h3 className="font-title text-title-sm text-on-surface">
+                    Project Updates: {selectedProject.name}
+                  </h3>
+                  <p className="font-body text-body-sm text-on-surface-muted">
+                    Status: {selectedProject.status} · Source: {selectedProject.source}
+                  </p>
+                </div>
+                <Link
+                  to={`/projects/${selectedProject.id}`}
+                  className="h-7 px-sm inline-flex items-center rounded bg-accent text-on-accent font-label text-label-sm hover:bg-accent-hover"
+                >
+                  Open Workspace
+                </Link>
+              </div>
+
+              {loadingUpdates ? (
+                <p className="font-body text-body-sm text-on-surface-muted">
+                  Loading project updates...
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-sm text-xs">
+                  <div className="rounded border border-border bg-surface p-sm">
+                    <div className="font-label text-label-sm text-on-surface mb-xs">
+                      Recent Activity ({projectLogs.length})
+                    </div>
+                    {projectLogs.length === 0 ? (
+                      <p className="text-on-surface-muted">No audit activity yet.</p>
+                    ) : (
+                      <ul className="space-y-1">
+                        {projectLogs.slice(0, 5).map((log) => (
+                          <li key={log.id} className="font-mono text-on-surface-muted truncate">
+                            {log.action}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div className="rounded border border-border bg-surface p-sm">
+                    <div className="font-label text-label-sm text-on-surface mb-xs">
+                      Releases ({projectReleases.length})
+                    </div>
+                    {projectReleases.length === 0 ? (
+                      <p className="text-on-surface-muted">No releases yet.</p>
+                    ) : (
+                      <ul className="space-y-1">
+                        {projectReleases.slice(0, 5).map((r) => (
+                          <li key={r.id} className="text-on-surface">
+                            <span className="font-mono font-semibold">{r.version}</span> {r.title} ({r.status})
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div className="rounded border border-border bg-surface p-sm">
+                    <div className="font-label text-label-sm text-on-surface mb-xs">
+                      Review Comments ({projectComments.length})
+                    </div>
+                    {projectComments.length === 0 ? (
+                      <p className="text-on-surface-muted">No review comments yet.</p>
+                    ) : (
+                      <ul className="space-y-1">
+                        {projectComments.slice(0, 5).map((cm) => (
+                          <li key={cm.id} className="text-on-surface truncate">
+                            {cm.file_path ? `${cm.file_path}: ` : ''}{cm.body}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </section>
       </div>
     </>

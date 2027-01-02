@@ -22,6 +22,34 @@ from devops.service import get_devops_service
 router = APIRouter(prefix="/github", tags=["GitHub & DevOps"])
 
 
+@router.get("/status", response_model=dict)
+def get_github_connection_status(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Check whether a GitHub token is configured in Vault or environment without exposing plaintext."""
+    from backend.app.core.config import get_settings
+    from backend.app.vault.service import VaultService
+
+    vault_creds = VaultService().list_credentials(
+        db, user=current_user, credential_type="github_token", status="active"
+    )
+    if vault_creds:
+        return {
+            "configured": True,
+            "source": "credential_vault",
+            "masked_token": vault_creds[0].masked_value,
+            "protected_branches": ["main"],
+        }
+    env_token = get_settings().github_token.strip()
+    return {
+        "configured": bool(env_token),
+        "source": "environment" if env_token else "none",
+        "masked_token": f"{env_token[:4]}****{env_token[-4:]}" if len(env_token) >= 8 else None,
+        "protected_branches": ["main"],
+    }
+
+
 class GitHubRepoRequest(BaseModel):
     project_id: str
     owner: str = Field(min_length=1, max_length=100)

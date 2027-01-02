@@ -98,3 +98,47 @@ export interface BackgroundJobItem {
   createdAt?: string;
   updatedAt?: string;
 }
+
+export interface VaultCredentialItem {
+  id: string;
+  name: string;
+  credentialType: string;
+  provider?: string;
+  scope: string;
+  maskedValue: string;
+  keyVersion: number;
+  status: string;
+  lastRotatedAt?: string;
+  createdAt?: string;
+}
+
+export interface ApprovalItem {
+  id: string;
+  projectId: string;
+  actionType: string;
+  status: string;
+  requestedBy: string;
+  approvedBy?: string;
+  resourceId?: string;
+  decisionReason?: string;
+  createdAt?: string;
+}
+
+export interface AuditLogItem {
+  id: string;
+  projectId?: string;
+  actorId?: string;
+  action: string;
+  resourceType: string;
+  resourceId?: string;
+  createdAt?: string;
+}
+
+export interface QuotaItem {
+  id: string;
+  scope: string;
+  metric: string;
+  limitValue: number;
+  usedValue: number;
+  remainingValue: number;
+}

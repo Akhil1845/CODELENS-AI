@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.app.database.session import get_db
 from backend.app.dependencies.auth import get_current_user, get_organization_role
-from backend.app.models.entities import User
+from backend.app.models.entities import OrgFederationTrustRecord, User
 from backend.app.organizations.service import OrganizationService
 from backend.app.schemas.api import (
     AddOrganizationMemberRequest,
@@ -115,3 +117,65 @@ def add_organization_member(
         role=membership.role,
         created_at=membership.created_at,
     )
+
+
+class FederationTrustRequest(BaseModel):
+    target_org_slug: str = Field(min_length=2, max_length=120)
+    scopes: list[str] = Field(default_factory=lambda: ["reports", "plugins"])
+
+
+@router.get("/{organization_id}/federation", response_model=list[dict])
+def list_federation_trusts(
+    organization_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    get_organization_role(db, organization_id, current_user)
+    rows = (
+        db.query(OrgFederationTrustRecord)
+        .filter(OrgFederationTrustRecord.source_org_id == organization_id)
+        .order_by(OrgFederationTrustRecord.created_at.desc())
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "source_org_id": r.source_org_id,
+            "target_org_slug": r.target_org_slug,
+            "scopes": r.scopes,
+            "status": r.status,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/{organization_id}/federation", response_model=dict, status_code=201)
+def create_federation_trust(
+    organization_id: str,
+    payload: FederationTrustRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    role = get_organization_role(db, organization_id, current_user)
+    if role not in {UserRole.OWNER.value, UserRole.ADMIN.value}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only organization owners or admins can configure federation trust.",
+        )
+    row = OrgFederationTrustRecord(
+        source_org_id=organization_id,
+        target_org_slug=payload.target_org_slug.strip().lower(),
+        scopes=payload.scopes,
+        status="active",
+        created_by=current_user.id,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {
+        "id": row.id,
+        "source_org_id": row.source_org_id,
+        "target_org_slug": row.target_org_slug,
+        "scopes": row.scopes,
+        "status": row.status,
+    }
