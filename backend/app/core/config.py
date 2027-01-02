@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     auth_register_rate_limit: int = 30
     auth_reset_rate_limit: int = 5
     auth_rate_limit_window_seconds: int = 300
+    ollama_pull_rate_limit: int = 5
+    ollama_pull_rate_limit_window_seconds: int = 300
+    ollama_pull_max_concurrent: int = 2
+    ollama_pull_max_model_bytes: int = 20 * 1024 * 1024 * 1024
+    ollama_pull_timeout_seconds: float = 300.0
     google_oauth_client_id: str = ""
     mail_enabled: bool = False
     mail_host: str = ""

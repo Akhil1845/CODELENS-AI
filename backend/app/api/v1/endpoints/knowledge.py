@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import platform
-import re
 import shutil
 import subprocess
 
@@ -15,20 +14,28 @@ from sqlalchemy.orm import Session
 
 from agent_engine.orchestrator.graph import get_orchestrator
 from backend.app.core.config import get_settings
+from backend.app.core.rate_limit import (
+    acquire_concurrency_slot,
+    check_rate_limit,
+    release_concurrency_slot,
+)
 from backend.app.database.session import get_db
-from backend.app.dependencies.auth import get_accessible_project, get_current_user
+from backend.app.dependencies.auth import get_accessible_project, get_current_user, require_roles
 from backend.app.models.entities import ProjectMemoryRecord, User
 from backend.app.schemas.api import (
     IndexingSummary,
     KnowledgeRetrieveRequest,
+    OllamaPullRequest,
     ProjectScopedRequest,
     RetrievalResponse,
+    validate_ollama_model_name,
 )
 from backend.app.services.orchestration_bridge import (
     BackendModuleCoordinator,
     resolve_project_workspace,
 )
 from knowledge_engine.service import get_knowledge_service
+from shared.enums import UserRole
 
 router = APIRouter(prefix="/knowledge", tags=["RAG Knowledge Engine"])
 _coordinator = BackendModuleCoordinator()
@@ -121,8 +128,7 @@ async def list_ollama_models(_current_user: User = Depends(get_current_user)) ->
         }
 
 
-class OllamaPullRequest(BaseModel):
-    model: str = Field(min_length=2, max_length=120)
+_OLLAMA_PULL_CONCURRENCY_KEY = "ollama:pull:concurrent"
 
 
 class MemoryCreateRequest(BaseModel):
@@ -217,17 +223,23 @@ def get_ollama_hardware(_current_user: User = Depends(get_current_user)) -> dict
 @router.post("/ollama/pull", response_model=dict)
 async def pull_ollama_model(
     payload: OllamaPullRequest,
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles(UserRole.ADMIN, UserRole.OWNER)),
 ) -> dict:
-    model_name = payload.model.strip()
-    if not re.fullmatch(r"[a-zA-Z0-9._:/-]+", model_name):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Invalid Ollama model identifier.",
-        )
-    base_url = get_settings().ollama_base_url.rstrip("/")
+    settings = get_settings()
+    check_rate_limit(
+        f"ollama:pull:{current_user.id}",
+        limit=settings.ollama_pull_rate_limit,
+        window_seconds=settings.ollama_pull_rate_limit_window_seconds,
+    )
+    model_name = payload.model
+    base_url = settings.ollama_base_url.rstrip("/")
+    use_redis_slot = acquire_concurrency_slot(
+        _OLLAMA_PULL_CONCURRENCY_KEY,
+        limit=settings.ollama_pull_max_concurrent,
+        ttl_seconds=int(settings.ollama_pull_timeout_seconds) + 60,
+    )
     try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with httpx.AsyncClient(timeout=min(120.0, settings.ollama_pull_timeout_seconds)) as client:
             resp = await client.post(
                 f"{base_url}/api/pull",
                 json={"name": model_name, "stream": False},
@@ -239,24 +251,29 @@ async def pull_ollama_model(
             "model": model_name,
             "status": data.get("status", "success"),
         }
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Failed to pull Ollama model '{model_name}': {type(exc).__name__}",
         ) from exc
+    finally:
+        release_concurrency_slot(_OLLAMA_PULL_CONCURRENCY_KEY, use_redis=use_redis_slot)
 
 
 @router.delete("/ollama/models/{model_name:path}", response_model=dict)
 async def delete_ollama_model(
     model_name: str,
-    _current_user: User = Depends(get_current_user),
+    _current_user: User = Depends(require_roles(UserRole.ADMIN, UserRole.OWNER)),
 ) -> dict:
-    clean_name = model_name.strip()
-    if not clean_name or not re.fullmatch(r"[a-zA-Z0-9._:/-]+", clean_name):
+    try:
+        clean_name = validate_ollama_model_name(model_name)
+    except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Invalid Ollama model identifier.",
-        )
+            detail=str(exc),
+        ) from exc
     base_url = get_settings().ollama_base_url.rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:

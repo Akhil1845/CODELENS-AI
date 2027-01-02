@@ -21,8 +21,14 @@ from agent_engine.orchestrator.graph import get_orchestrator
 from agent_engine.providers.ollama import OllamaProviderAdapter
 from agent_engine.registry.registry import get_agent_registry
 from backend.app.audit.service import AuditService
+from backend.app.core.config import get_settings
+from backend.app.core.rate_limit import (
+    acquire_concurrency_slot,
+    check_rate_limit,
+    release_concurrency_slot,
+)
 from backend.app.database.session import get_db
-from backend.app.dependencies.auth import get_accessible_project, get_current_user
+from backend.app.dependencies.auth import get_accessible_project, get_current_user, require_roles
 from backend.app.models.entities import (
     AgentExecution,
     AgentResult,
@@ -234,64 +240,98 @@ async def get_ollama_status(
         }
 
 
+_OLLAMA_PULL_CONCURRENCY_KEY = "ollama:pull:concurrent"
+
+
 @router.post("/models/ollama/pull")
 async def pull_ollama_model(
     payload: OllamaPullRequest,
     request: Request,
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_roles(UserRole.ADMIN, UserRole.OWNER)),
 ) -> StreamingResponse:
+    settings = get_settings()
+    check_rate_limit(
+        f"ollama:pull:{current_user.id}",
+        limit=settings.ollama_pull_rate_limit,
+        window_seconds=settings.ollama_pull_rate_limit_window_seconds,
+    )
+    use_redis_slot = acquire_concurrency_slot(
+        _OLLAMA_PULL_CONCURRENCY_KEY,
+        limit=settings.ollama_pull_max_concurrent,
+        ttl_seconds=int(settings.ollama_pull_timeout_seconds) + 60,
+    )
+
     adapter = OllamaProviderAdapter()
     base = adapter._resolve_base_url()
 
     async def event_stream() -> AsyncIterator[str]:
-        if not base:
-            yield json.dumps({"status": "error", "error": "OLLAMA_BASE_URL is not configured."}) + "\n"
-            return
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=10.0)
-            ) as client:
-                async with client.stream(
-                    "POST",
-                    f"{base}/api/pull",
-                    json={"name": payload.model, "stream": True},
-                ) as resp:
-                    if resp.status_code != 200:
-                        body = (await resp.aread()).decode("utf-8", errors="replace")
-                        yield json.dumps(
-                            {
-                                "status": "error",
-                                "error": body or f"Ollama returned HTTP {resp.status_code}.",
-                            }
-                        ) + "\n"
-                        return
-                    async for line in resp.aiter_lines():
-                        if await request.is_disconnected():
-                            break
-                        stripped = line.strip()
-                        if not stripped:
-                            continue
-                        try:
-                            event = json.loads(stripped)
-                        except json.JSONDecodeError:
-                            continue
-                        total = event.get("total")
-                        completed = event.get("completed")
-                        if (
-                            isinstance(total, (int, float))
-                            and total > 0
-                            and isinstance(completed, (int, float))
-                        ):
-                            event["percentage"] = round(
-                                min(100.0, max(0.0, (completed / total) * 100.0)), 1
-                            )
-                        yield json.dumps(event) + "\n"
-        except httpx.TimeoutException:
-            yield json.dumps({"status": "error", "error": "Timed out streaming from Ollama."}) + "\n"
-        except Exception as exc:
-            yield json.dumps(
-                {"status": "error", "error": f"Ollama pull failed: {type(exc).__name__}"}
-            ) + "\n"
+            if not base:
+                yield json.dumps({"status": "error", "error": "OLLAMA_BASE_URL is not configured."}) + "\n"
+                return
+            try:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(
+                        connect=10.0,
+                        read=settings.ollama_pull_timeout_seconds,
+                        write=10.0,
+                        pool=10.0,
+                    )
+                ) as client:
+                    async with client.stream(
+                        "POST",
+                        f"{base}/api/pull",
+                        json={"name": payload.model, "stream": True},
+                    ) as resp:
+                        if resp.status_code != 200:
+                            body = (await resp.aread()).decode("utf-8", errors="replace")
+                            yield json.dumps(
+                                {
+                                    "status": "error",
+                                    "error": body or f"Ollama returned HTTP {resp.status_code}.",
+                                }
+                            ) + "\n"
+                            return
+                        async for line in resp.aiter_lines():
+                            if await request.is_disconnected():
+                                break
+                            stripped = line.strip()
+                            if not stripped:
+                                continue
+                            try:
+                                event = json.loads(stripped)
+                            except json.JSONDecodeError:
+                                continue
+                            total = event.get("total")
+                            completed = event.get("completed")
+                            if (
+                                isinstance(total, (int, float))
+                                and total > settings.ollama_pull_max_model_bytes
+                            ):
+                                yield json.dumps(
+                                    {
+                                        "status": "error",
+                                        "error": "Model size exceeds configured maximum limit.",
+                                    }
+                                ) + "\n"
+                                break
+                            if (
+                                isinstance(total, (int, float))
+                                and total > 0
+                                and isinstance(completed, (int, float))
+                            ):
+                                event["percentage"] = round(
+                                    min(100.0, max(0.0, (completed / total) * 100.0)), 1
+                                )
+                            yield json.dumps(event) + "\n"
+            except httpx.TimeoutException:
+                yield json.dumps({"status": "error", "error": "Timed out streaming from Ollama."}) + "\n"
+            except Exception as exc:
+                yield json.dumps(
+                    {"status": "error", "error": f"Ollama pull failed: {type(exc).__name__}"}
+                ) + "\n"
+        finally:
+            release_concurrency_slot(_OLLAMA_PULL_CONCURRENCY_KEY, use_redis=use_redis_slot)
 
     return StreamingResponse(event_stream(), media_type="application/x-ndjson")
 

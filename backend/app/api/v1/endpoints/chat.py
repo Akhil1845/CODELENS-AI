@@ -45,7 +45,7 @@ def _get_owned_conversation(
         .filter(
             Conversation.id == conversation_id,
             Conversation.project_id == project_id,
-            (Conversation.user_id == user_id) | (Conversation.user_id.is_(None)),
+            Conversation.user_id == user_id,
         )
         .first()
     )
@@ -87,7 +87,7 @@ def list_conversations(
         db.query(Conversation)
         .filter(
             Conversation.project_id == project.id,
-            (Conversation.user_id == current_user.id) | (Conversation.user_id.is_(None)),
+            Conversation.user_id == current_user.id,
         )
         .order_by(Conversation.updated_at.desc())
         .all()
@@ -110,7 +110,7 @@ def search_conversations(
         db.query(Conversation)
         .filter(
             Conversation.project_id == project.id,
-            (Conversation.user_id == current_user.id) | (Conversation.user_id.is_(None)),
+            Conversation.user_id == current_user.id,
         )
         .order_by(Conversation.updated_at.desc())
         .all()

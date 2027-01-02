@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Literal
 
@@ -254,16 +255,32 @@ class DetailedCodeAnalysisReport(CodeAnalysisReport):
     file_metrics: list[dict[str, Any]] = Field(default_factory=list)
 
 
+_OLLAMA_MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$")
+
+
+def validate_ollama_model_name(value: str) -> str:
+    """Validate an Ollama model identifier against traversal, whitespace, and malformed segments."""
+    cleaned = value.strip()
+    if (
+        not cleaned
+        or not _OLLAMA_MODEL_NAME_RE.fullmatch(cleaned)
+        or ".." in cleaned
+        or "//" in cleaned
+        or cleaned.endswith(("/", ":"))
+    ):
+        raise ValueError(
+            "Invalid Ollama model identifier. Use alphanumeric characters, '.', '_', '-', ':', or '/'."
+        )
+    return cleaned
+
+
 class OllamaPullRequest(BaseModel):
     model: str = Field(min_length=1, max_length=128)
 
     @field_validator("model")
     @classmethod
     def _validate_model_name(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned or any(ch.isspace() for ch in cleaned):
-            raise ValueError("Model name must be a non-empty identifier without whitespace.")
-        return cleaned
+        return validate_ollama_model_name(value)
 
 
 class CodeExecuteRequest(BaseModel):

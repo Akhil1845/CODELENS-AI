@@ -7,22 +7,35 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from backend.app.core.config import get_settings
+from backend.app.core.rate_limit import reset_in_memory_rate_limits
 from backend.app.core.storage import FileStorageService
 from backend.app.database.session import Base, create_db_engine, get_db, get_session_factory
 from backend.app.dependencies.services import get_import_manager, get_project_service
 from backend.app.main import create_app
+from backend.app.models.entities import Conversation, User
 from backend.app.projects.service import ProjectService
 from backend.app.repository.service import RepositoryImportManager
+from shared.constants import UNTRUSTED_DATA_BEGIN, UNTRUSTED_DATA_END
+from shared.enums import UserRole
 
 
-def _build_client(tmp_path: Path) -> TestClient:
+def _build_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch | None = None
+) -> tuple[TestClient, object]:
+    storage_root = tmp_path / "storage"
+    if monkeypatch is not None:
+        monkeypatch.setenv("STORAGE_ROOT", str(storage_root))
+    get_settings.cache_clear()
+    reset_in_memory_rate_limits()
     engine = create_db_engine(f"sqlite:///{tmp_path / 'chat_ollama.sqlite'}")
     Base.metadata.create_all(bind=engine)
     session_factory = get_session_factory(engine)
-    storage = FileStorageService(storage_root=tmp_path / "storage")
+    storage = FileStorageService(storage_root=storage_root)
     isolated_app = create_app()
 
     def override_db():
@@ -37,7 +50,7 @@ def _build_client(tmp_path: Path) -> TestClient:
     isolated_app.dependency_overrides[get_import_manager] = lambda: RepositoryImportManager(
         storage=storage, project_service=ProjectService(storage)
     )
-    return TestClient(isolated_app)
+    return TestClient(isolated_app), session_factory
 
 
 def _register_and_login(client: TestClient, email: str, name: str) -> dict[str, str]:
@@ -57,8 +70,10 @@ def _register_and_login(client: TestClient, email: str, name: str) -> dict[str, 
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_chat_multiturn_isolation_search_and_export(tmp_path: Path) -> None:
-    client = _build_client(tmp_path)
+def test_chat_multiturn_isolation_search_and_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, session_factory = _build_client(tmp_path, monkeypatch)
     headers_a = _register_and_login(client, "chat_owner_a@codelens.dev", "Owner A")
     headers_b = _register_and_login(client, "chat_other_b@codelens.dev", "Other B")
 
@@ -122,6 +137,8 @@ def test_chat_multiturn_isolation_search_and_export(tmp_path: Path) -> None:
         assert t2.status_code == 200
         assert t2.json()["conversation_id"] == convo_1
         assert "Conversation History:" in captured_prompts[-1]
+        assert UNTRUSTED_DATA_BEGIN in captured_prompts[-1]
+        assert UNTRUSTED_DATA_END in captured_prompts[-1]
         assert "How does calculate_tax compute GST?" in captured_prompts[-1]
 
         # Separate conversation -> must NOT include Turn 1 from convo_1
@@ -183,10 +200,90 @@ def test_chat_multiturn_isolation_search_and_export(tmp_path: Path) -> None:
     denied = client.get(f"/api/v1/chat/{proj_id}/conversations", headers=headers_b)
     assert denied.status_code in {403, 404}
 
+    # Orphaned conversations (user_id=None) must NOT be accessible to any project member
+    with session_factory() as db:
+        orphan = Conversation(
+            project_id=proj_id,
+            user_id=None,
+            title="Orphaned Secret Conversation",
+            messages=[{"role": "user", "content": "Secret orphaned prompt"}],
+        )
+        db.add(orphan)
+        db.commit()
+        db.refresh(orphan)
+        orphan_id = orphan.id
 
-def test_ollama_status_and_pull_streaming(tmp_path: Path) -> None:
-    client = _build_client(tmp_path)
+    assert client.get(f"/api/v1/chat/{proj_id}/conversations/{orphan_id}", headers=headers_a).status_code == 404
+    assert client.get(f"/api/v1/chat/{proj_id}/conversations/{orphan_id}/export", headers=headers_a).status_code == 404
+    listed_ids = [c["id"] for c in client.get(f"/api/v1/chat/{proj_id}/conversations", headers=headers_a).json()]
+    assert orphan_id not in listed_ids
+    searched_ids = [
+        c["id"]
+        for c in client.get(
+            f"/api/v1/chat/{proj_id}/conversations/search",
+            params={"q": "Orphaned"},
+            headers=headers_a,
+        ).json()
+    ]
+    assert orphan_id not in searched_ids
+    cont_orphan = client.post(
+        "/api/v1/chat/ask",
+        json={"project_id": proj_id, "question": "Continue orphan", "conversation_id": orphan_id},
+        headers=headers_a,
+    )
+    assert cont_orphan.status_code == 404
+    get_settings.cache_clear()
+
+
+def test_ollama_status_and_pull_streaming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, session_factory = _build_client(tmp_path, monkeypatch)
+    dev_headers = _register_and_login(client, "ollama_dev@codelens.dev", "Ollama Dev")
     headers = _register_and_login(client, "ollama_tester@codelens.dev", "Ollama Tester")
+
+    # Promote ollama_tester to ADMIN so role-gated pull endpoints allow access
+    with session_factory() as db:
+        admin_user = db.query(User).filter(User.email == "ollama_tester@codelens.dev").first()
+        assert admin_user is not None
+        admin_user.role = UserRole.ADMIN.value
+        db.commit()
+
+    # 0. Non-admin/non-owner (developer) is forbidden from pulling or deleting Ollama models
+    assert (
+        client.post(
+            "/api/v1/agents/models/ollama/pull",
+            json={"model": "llama3.2"},
+            headers=dev_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/v1/knowledge/ollama/pull",
+            json={"model": "llama3.2"},
+            headers=dev_headers,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.delete(
+            "/api/v1/knowledge/ollama/models/llama3.2",
+            headers=dev_headers,
+        ).status_code
+        == 403
+    )
+
+    # 0b. Invalid model names are rejected with 422
+    for bad_model in ("../evil", "model with spaces", "-leading-dash", "foo//bar"):
+        assert (
+            client.post(
+                "/api/v1/agents/models/ollama/pull",
+                json={"model": bad_model},
+                headers=headers,
+            ).status_code
+            == 422
+        )
 
     # 1. Reachable Ollama status with model metadata
     mock_tags_resp = httpx.Response(
@@ -256,3 +353,38 @@ def test_ollama_status_and_pull_streaming(tmp_path: Path) -> None:
         assert fail_resp.status_code == 200
         err_events = [json.loads(line) for line in fail_resp.text.strip().splitlines() if line.strip()]
         assert err_events[0]["status"] == "error"
+
+    # 5. Model size resource limit aborts oversized pull stream
+    class _OversizedStreamResp:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def aiter_lines(self):
+            yield json.dumps({"status": "downloading", "completed": 100, "total": 999 * 1024 * 1024 * 1024})
+
+    with patch("httpx.AsyncClient.stream", return_value=_OversizedStreamResp()):
+        oversized_resp = client.post(
+            "/api/v1/agents/models/ollama/pull",
+            json={"model": "llama3.2"},
+            headers=headers,
+        )
+        assert oversized_resp.status_code == 200
+        size_events = [json.loads(line) for line in oversized_resp.text.strip().splitlines() if line.strip()]
+        assert size_events[0]["status"] == "error"
+        assert "maximum limit" in size_events[0]["error"].lower()
+
+    # 6. Rate limiting triggers 429 after configured pulls in window
+    monkeypatch.setenv("OLLAMA_PULL_RATE_LIMIT", "2")
+    get_settings.cache_clear()
+    reset_in_memory_rate_limits()
+    with patch("httpx.AsyncClient.stream", return_value=_FakeStreamResp()):
+        assert client.post("/api/v1/agents/models/ollama/pull", json={"model": "llama3.2"}, headers=headers).status_code == 200
+        assert client.post("/api/v1/agents/models/ollama/pull", json={"model": "llama3.2"}, headers=headers).status_code == 200
+        limited = client.post("/api/v1/agents/models/ollama/pull", json={"model": "llama3.2"}, headers=headers)
+        assert limited.status_code == 429
+    get_settings.cache_clear()
