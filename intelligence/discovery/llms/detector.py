@@ -25,12 +25,17 @@ import ast
 import re
 from dataclasses import dataclass, field
 
-from intelligence.detectors.pattern_matcher import _filter_non_python_lines
+from intelligence.detectors.pattern_matcher import (
+    JS_TS_EXTENSIONS,
+    _filter_non_python_lines,
+)
 from intelligence.evidence.collector import (
     format_evidence_source,
     make_line_evidence,
     normalize_line_number,
+    pick_manifest_version,
     sanitize_snippet,
+    sanitize_version,
 )
 from intelligence.repository.scanner import ScannedFile
 from intelligence.scanners.manifest_parser import DeclaredDependency, normalize_package_name
@@ -45,7 +50,7 @@ _MAX_EXPLICIT_MODELS = 15
 _ENV_TEMPLATE_FILENAMES: frozenset[str] = frozenset(
     {".env.example", ".env.sample", ".env.template", "env.example", "env.sample"}
 )
-_JS_TS_EXTS: frozenset[str] = frozenset({".js", ".jsx", ".ts", ".tsx"})
+_JS_TS_EXTS: frozenset[str] = JS_TS_EXTENSIONS
 _ENV_KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=")
 _MODEL_KWARGS: frozenset[str] = frozenset(
     {"model", "model_name", "model_id", "repo_id", "pretrained_model_name_or_path"}
@@ -158,6 +163,8 @@ _PROVIDER_SPECS: tuple[_LLMProviderSpec, ...] = (
                 "completions.create",
                 "responses.create",
                 "embeddings.create",
+                "audio.transcriptions.create",
+                "images.generate",
                 "invoke",
                 "ainvoke",
                 "stream",
@@ -205,6 +212,9 @@ _PROVIDER_SPECS: tuple[_LLMProviderSpec, ...] = (
             {
                 "messages.create",
                 "messages.stream",
+                "messages.count_tokens",
+                "beta.messages.create",
+                "beta.messages.stream",
                 "completions.create",
                 "invoke",
                 "ainvoke",
@@ -249,6 +259,9 @@ _PROVIDER_SPECS: tuple[_LLMProviderSpec, ...] = (
             {
                 "models.generate_content",
                 "models.generate_content_stream",
+                "models.embed_content",
+                "aio.models.generate_content",
+                "chats.create",
                 "generate_content",
                 "generate_content_async",
                 "start_chat",
@@ -269,7 +282,15 @@ _PROVIDER_SPECS: tuple[_LLMProviderSpec, ...] = (
         ),
         js_namespace_calls=frozenset({"GoogleGenAI", "GoogleGenerativeAI"}),
         js_client_methods=frozenset(
-            {"models.generateContent", "getGenerativeModel", "generateContent", "invoke", "stream"}
+            {
+                "models.generateContent",
+                "models.generateContentStream",
+                "getGenerativeModel",
+                "generateContent",
+                "chat.sendMessage",
+                "invoke",
+                "stream",
+            }
         ),
         active_note="Active Gemini client invocation confirmed in source.",
     ),
@@ -314,6 +335,8 @@ _PROVIDER_SPECS: tuple[_LLMProviderSpec, ...] = (
             {
                 "AutoModelForCausalLM",
                 "AutoModelForSeq2SeqLM",
+                "AutoModelForVision2Seq",
+                "AutoModelForSequenceClassification",
                 "AutoModel",
                 "AutoTokenizer",
                 "AutoProcessor",
@@ -399,6 +422,7 @@ class _ProviderAccumulator:
     inferred_evidence: list[EvidenceItem] = field(default_factory=list)
     config_evidence: list[EvidenceItem] = field(default_factory=list)
     explicit_models: set[str] = field(default_factory=set)
+    manifest_versions: list[str | None] = field(default_factory=list)
     dynamic_model_refs: int = 0
     seen_ev_keys: set[tuple[str | None, int | None, str | None]] = field(default_factory=set)
     seen_dep_keys: set[tuple[str, str, str, int | None, str]] = field(default_factory=set)
@@ -922,9 +946,14 @@ class _PythonLLMAnalyzer:
         allow_pos = callee_sym in spec.positional_model_callees
         model_name = _extract_model_arg(call, allow_positional=allow_pos, acc=acc)
         line_no = normalize_line_number(call.lineno)
+        method_label = (
+            "python_ast_call"
+            if kind == "inference_call"
+            else ("python_ast_config" if kind == "config_call" else "python_ast_init")
+        )
         details: dict[str, object] = {
             "provider": pid,
-            "detection_method": "python_ast_call" if kind == "inference_call" else "python_ast_init",
+            "detection_method": method_label,
             "evidence_kind": kind,
             "callee": callee,
         }
@@ -1234,7 +1263,7 @@ _JS_ESM_DEFAULT_AND_NAMED_RE = re.compile(
     r"""^\s*import\s+([A-Za-z_$][\w$]*)\s*(?:,\s*\{([^}]*)\})?\s*from\s+['"]([^'"]+)['"]"""
 )
 _JS_ESM_NAMED_RE = re.compile(
-    r"""^\s*import\s+(?:type\s+)?\{([^}]*)\}\s*from\s+['"]([^'"]+)['"]"""
+    r"""^\s*import\s+(type\s+)?\{([^}]*)\}\s*from\s+['"]([^'"]+)['"]"""
 )
 _JS_ESM_NS_RE = re.compile(
     r"""^\s*import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+['"]([^'"]+)['"]"""
@@ -1258,6 +1287,9 @@ _JS_CALL_RE = re.compile(
     r"""\b([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*\("""
 )
 _JS_CLASS_DECL_RE = re.compile(r"""^\s*(?:export\s+)?class\s+([A-Za-z_$][\w$]*)""")
+_JS_MODEL_PROP_RE = re.compile(
+    r"""\b(?:model|modelName|modelId)\s*:\s*(?:(['"`])([^'"`]+)\1|([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*))"""
+)
 _JS_SPEC_BY_PKG: dict[str, _LLMProviderSpec] = {
     pkg: spec for spec in _PROVIDER_SPECS for pkg in spec.js_packages
 }
@@ -1331,6 +1363,40 @@ def _analyze_js_ts_file(
             return pid
         return None
 
+    def _extract_js_model_prop(pid: str, text_window: str) -> str | None:
+        acc = accumulators[pid]
+        for mm in _JS_MODEL_PROP_RE.finditer(text_window):
+            literal, dyn_expr = mm.group(2), mm.group(3)
+            if literal is not None:
+                if "${" in literal:
+                    acc.dynamic_model_refs += 1
+                    return None
+                clean = _sanitize_model_literal(literal)
+                if clean:
+                    acc.explicit_models.add(clean)
+                    return clean
+                return None
+            if dyn_expr:
+                acc.dynamic_model_refs += 1
+                return None
+        return None
+
+    def _window_from_line(start_idx: int) -> str:
+        # Capture short multi-line JS/TS call option objects without crossing statements.
+        first = code_lines[start_idx]
+        if ")" in first or ";" in first:
+            return first
+        parts = [first]
+        for offset in range(1, 5):
+            idx = start_idx + offset
+            if idx >= len(code_lines):
+                break
+            nxt = code_lines[idx]
+            parts.append(nxt)
+            if ")" in nxt or ";" in nxt:
+                break
+        return " ".join(parts)
+
     for line_no, (raw_line, code_line) in enumerate(
         zip(raw_lines, code_lines, strict=False), start=1
     ):
@@ -1367,7 +1433,9 @@ def _analyze_js_ts_file(
                 _record_js_import(spec, pkg, line_no, raw_line)
             continue
         if m := _JS_ESM_NAMED_RE.match(code_line):
-            named_text, pkg = m.group(1), m.group(2)
+            is_type_only, named_text, pkg = m.group(1), m.group(2), m.group(3)
+            if is_type_only:
+                continue
             spec = _JS_SPEC_BY_PKG.get(pkg)
             if spec:
                 _record_js_import(spec, pkg, line_no, raw_line)
@@ -1420,6 +1488,15 @@ def _analyze_js_ts_file(
             pid = _resolve_js_constructor(ctor)
             if pid:
                 client_vars[var_name] = pid
+                model_name = _extract_js_model_prop(pid, _window_from_line(line_no - 1))
+                details: dict[str, object] = {
+                    "provider": pid,
+                    "detection_method": "js_ts_init",
+                    "evidence_kind": "client_init",
+                    "callee": f"new {ctor}",
+                }
+                if model_name is not None:
+                    details["model_name"] = model_name
                 accumulators[pid].add_active(
                     make_line_evidence(
                         file,
@@ -1428,12 +1505,7 @@ def _analyze_js_ts_file(
                         collector="llm_detector",
                         status=EvidenceStatus.SOURCE_CONFIRMED,
                         confidence=0.92,
-                        details={
-                            "provider": pid,
-                            "detection_method": "js_ts_init",
-                            "evidence_kind": "client_init",
-                            "callee": f"new {ctor}",
-                        },
+                        details=details,
                     ),
                     "client_init",
                 )
@@ -1445,6 +1517,15 @@ def _analyze_js_ts_file(
         for new_m in _JS_BARE_NEW_RE.finditer(code_line):
             pid = _resolve_js_constructor(new_m.group(1))
             if pid:
+                model_name = _extract_js_model_prop(pid, _window_from_line(line_no - 1))
+                details = {
+                    "provider": pid,
+                    "detection_method": "js_ts_init",
+                    "evidence_kind": "client_init",
+                    "callee": f"new {new_m.group(1)}",
+                }
+                if model_name is not None:
+                    details["model_name"] = model_name
                 accumulators[pid].add_active(
                     make_line_evidence(
                         file,
@@ -1453,12 +1534,7 @@ def _analyze_js_ts_file(
                         collector="llm_detector",
                         status=EvidenceStatus.SOURCE_CONFIRMED,
                         confidence=0.92,
-                        details={
-                            "provider": pid,
-                            "detection_method": "js_ts_init",
-                            "evidence_kind": "client_init",
-                            "callee": f"new {new_m.group(1)}",
-                        },
+                        details=details,
                     ),
                     "client_init",
                 )
@@ -1468,6 +1544,15 @@ def _analyze_js_ts_file(
             receiver, method_path = call_m.group(1), call_m.group(2)
             ns_pid = namespace_bindings.get(receiver)
             if ns_pid and method_path in _SPEC_BY_ID[ns_pid].js_namespace_calls:
+                model_name = _extract_js_model_prop(ns_pid, _window_from_line(line_no - 1))
+                details = {
+                    "provider": ns_pid,
+                    "detection_method": "js_ts_call",
+                    "evidence_kind": "inference_call",
+                    "callee": f"{receiver}.{method_path}",
+                }
+                if model_name is not None:
+                    details["model_name"] = model_name
                 accumulators[ns_pid].add_active(
                     make_line_evidence(
                         file,
@@ -1476,18 +1561,22 @@ def _analyze_js_ts_file(
                         collector="llm_detector",
                         status=EvidenceStatus.SOURCE_CONFIRMED,
                         confidence=0.94,
-                        details={
-                            "provider": ns_pid,
-                            "detection_method": "js_ts_call",
-                            "evidence_kind": "inference_call",
-                            "callee": f"{receiver}.{method_path}",
-                        },
+                        details=details,
                     ),
                     "inference_call",
                 )
                 continue
             var_pid = client_vars.get(receiver)
             if var_pid and method_path in _SPEC_BY_ID[var_pid].js_client_methods:
+                model_name = _extract_js_model_prop(var_pid, _window_from_line(line_no - 1))
+                details = {
+                    "provider": var_pid,
+                    "detection_method": "js_ts_call",
+                    "evidence_kind": "inference_call",
+                    "callee": f"{receiver}.{method_path}",
+                }
+                if model_name is not None:
+                    details["model_name"] = model_name
                 accumulators[var_pid].add_active(
                     make_line_evidence(
                         file,
@@ -1496,12 +1585,7 @@ def _analyze_js_ts_file(
                         collector="llm_detector",
                         status=EvidenceStatus.SOURCE_CONFIRMED,
                         confidence=0.94,
-                        details={
-                            "provider": var_pid,
-                            "detection_method": "js_ts_call",
-                            "evidence_kind": "inference_call",
-                            "callee": f"{receiver}.{method_path}",
-                        },
+                        details=details,
                     ),
                     "inference_call",
                 )
@@ -1583,6 +1667,18 @@ def _index_manifest_dependencies(
                         continue
                     acc.seen_dep_keys.add(dedup_key)
                     dep_line_no = normalize_line_number(dep.line_number)
+                    clean_version = sanitize_version(dep.version)
+                    acc.manifest_versions.append(clean_version)
+                    manifest_details: dict[str, object] = {
+                        "provider": spec.provider_id,
+                        "detection_method": "manifest_dependency",
+                        "evidence_kind": "manifest",
+                        "ecosystem": dep.ecosystem,
+                        "normalized_name": dep_norm,
+                        "group": dep.group,
+                    }
+                    if clean_version is not None:
+                        manifest_details["version"] = clean_version
                     acc.add_config(
                         EvidenceItem(
                             source=format_evidence_source(dep.manifest_file, dep_line_no),
@@ -1593,14 +1689,7 @@ def _index_manifest_dependencies(
                             status=EvidenceStatus.CONFIGURATION_CONFIRMED,
                             confidence=0.9,
                             collector="llm_detector",
-                            details={
-                                "provider": spec.provider_id,
-                                "detection_method": "manifest_dependency",
-                                "evidence_kind": "manifest",
-                                "ecosystem": dep.ecosystem,
-                                "normalized_name": dep_norm,
-                                "group": dep.group,
-                            },
+                            details=manifest_details,
                         ),
                         f"manifest:{dep_norm}:{dep.group}",
                     )
@@ -1709,6 +1798,7 @@ def detect_llms(
             TechnologyMatch(
                 name=spec.display_name,
                 category="llm_provider",
+                version=pick_manifest_version(acc.manifest_versions),
                 status=status,
                 evidence=evidence,
                 notes=note,

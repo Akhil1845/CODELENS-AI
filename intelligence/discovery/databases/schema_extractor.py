@@ -21,7 +21,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from intelligence.detectors.pattern_matcher import _filter_non_python_lines
+from intelligence.detectors.pattern_matcher import (
+    JS_TS_EXTENSIONS,
+    _filter_non_python_lines,
+)
 from intelligence.discovery.agents.scope import dotted_name, safe_static_string
 from intelligence.evidence.collector import normalize_line_number
 from intelligence.repository.scanner import ScannedFile
@@ -426,7 +429,7 @@ def _extract_prisma(file: ScannedFile, res: SchemaExtractionResult) -> None:
         if len(res.schema_error_files) < 20:
             res.schema_error_files.append(file.relative_path)
         return
-    cleaned = "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+    cleaned = "\n".join(_filter_non_python_lines(".prisma", text.splitlines()))
     for m in _PRISMA_MODEL_RE.finditer(cleaned):
         model_name, body = m.group(1), m.group(2)
         ln = cleaned.count("\n", 0, m.start()) + 1
@@ -499,10 +502,9 @@ _MONGOOSE_REF_RE = re.compile(r"""\bref\s*:\s*(['"])([^'"]+)\1""")
 
 def _extract_jsts_schemas(file: ScannedFile, res: SchemaExtractionResult) -> None:
     ext = file.extension.lower()
-    if ext not in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"}:
+    if ext not in JS_TS_EXTENSIONS:
         return
-    norm_ext = ".js" if ext in {".mjs", ".cjs"} else (".ts" if ext in {".mts", ".cts"} else ext)
-    code = "\n".join(_filter_non_python_lines(norm_ext, file.content.splitlines()))
+    code = "\n".join(_filter_non_python_lines(ext, file.content.splitlines()))
 
     if "typeorm" in code or "@Entity" in code:
         for m in _TYPEORM_ENTITY_RE.finditer(code):
@@ -569,6 +571,6 @@ def extract_database_schemas(files: list[ScannedFile]) -> SchemaExtractionResult
             _extract_python_models(f, res)
         elif ext == ".prisma":
             _extract_prisma(f, res)
-        elif ext in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"}:
+        elif ext in JS_TS_EXTENSIONS:
             _extract_jsts_schemas(f, res)
     return res

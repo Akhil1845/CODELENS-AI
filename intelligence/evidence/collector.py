@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from intelligence.repository.scanner import ScannedFile
@@ -62,6 +63,27 @@ def sanitize_snippet(snippet: str | None, *, max_length: int = 220) -> str | Non
     redacted = redact_secrets(redacted)
     redacted = _INCOMPLETE_PRIVATE_KEY_RE.sub("[REDACTED_PRIVATE_KEY]", redacted)
     return redacted[:max_length]
+
+
+def sanitize_version(raw_version: str | None, *, max_length: int = 64) -> str | None:
+    """Return a clean, secret-free manifest version specifier, or ``None``."""
+    if not raw_version or not isinstance(raw_version, str):
+        return None
+    cleaned = raw_version.strip()
+    if not cleaned or "://" in cleaned:
+        return None
+    sanitized = sanitize_snippet(cleaned, max_length=max_length)
+    if not sanitized or "REDACTED" in sanitized:
+        return None
+    return sanitized
+
+
+def pick_manifest_version(versions: Iterable[str | None]) -> str | None:
+    """Return the manifest version only when all valid candidates agree unambiguously."""
+    distinct = sorted({v for raw in versions if (v := sanitize_version(raw)) is not None})
+    if len(distinct) == 1:
+        return distinct[0]
+    return None
 
 
 def make_line_evidence(

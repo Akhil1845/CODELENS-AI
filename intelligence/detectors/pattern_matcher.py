@@ -12,37 +12,44 @@ from intelligence.evidence.collector import (
     format_evidence_source,
     make_line_evidence,
     normalize_line_number,
+    pick_manifest_version,
     sanitize_snippet,
+    sanitize_version,
 )
 from intelligence.repository.scanner import ScannedFile
 from intelligence.scanners.manifest_parser import DeclaredDependency, normalize_package_name
 from shared.enums import EvidenceStatus
 from shared.schemas import EvidenceItem, TechnologyMatch
 
-_SLASH_COMMENT_EXTS = frozenset(
-    {
-        ".js",
-        ".jsx",
-        ".ts",
-        ".tsx",
-        ".java",
-        ".c",
-        ".cpp",
-        ".cc",
-        ".cxx",
-        ".h",
-        ".hpp",
-        ".cs",
-        ".go",
-        ".rs",
-        ".kt",
-        ".kts",
-        ".swift",
-        ".php",
-        ".css",
-        ".scss",
-        ".sass",
-    }
+# Canonical JavaScript/TypeScript source extensions shared across detectors.
+JS_TS_EXTENSIONS: frozenset[str] = frozenset(
+    {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"}
+)
+
+_SLASH_COMMENT_EXTS = (
+    frozenset(
+        {
+            ".java",
+            ".c",
+            ".cpp",
+            ".cc",
+            ".cxx",
+            ".h",
+            ".hpp",
+            ".cs",
+            ".go",
+            ".rs",
+            ".kt",
+            ".kts",
+            ".swift",
+            ".php",
+            ".css",
+            ".scss",
+            ".sass",
+            ".prisma",
+        }
+    )
+    | JS_TS_EXTENSIONS
 )
 _HASH_COMMENT_EXTS = frozenset({".py", ".sh", ".ps1", ".rb", ".yaml", ".yml", ".toml", ".ini", ".tf"})
 _SQL_COMMENT_EXTS = frozenset({".sql"})
@@ -154,7 +161,7 @@ def _filter_non_python_lines(extension: str, raw_lines: list[str]) -> list[str]:
                 i += 1
                 continue
 
-            if ch in {'"', "'"} or (ch == "`" and extension in {".js", ".jsx", ".ts", ".tsx"}):
+            if ch in {'"', "'"} or (ch == "`" and extension in JS_TS_EXTENSIONS):
                 quote = ch
                 out.append(ch)
                 i += 1
@@ -180,6 +187,11 @@ def _filter_non_python_lines(extension: str, raw_lines: list[str]) -> list[str]:
 
         filtered.append("".join(out))
     return filtered
+
+
+def filter_env_template_lines(raw_lines: list[str]) -> list[str]:
+    """Strip full-line and whitespace-preceded ``#`` comments from env-template files."""
+    return _filter_non_python_lines(".ini", raw_lines)
 
 
 def _matchable_lines(file: ScannedFile) -> tuple[list[str], list[str]]:
@@ -228,7 +240,7 @@ def evaluate_detection_rules(
         config_ev: list[EvidenceItem] = []
 
         for f in files:
-            if rule.extensions and f.extension not in rule.extensions:
+            if rule.extensions and f.extension.lower() not in rule.extensions:
                 continue
             pair = cached_lines.get(f.relative_path)
             if pair is None:
@@ -256,6 +268,7 @@ def evaluate_detection_rules(
                 break
 
         seen_deps: set[tuple[str, str, str, int | None, str]] = set()
+        dep_versions: list[str | None] = []
         for dep_name in rule.dependency_names:
             for key in _dependency_lookup_keys(dep_name, "python"):
                 for dep in dep_index.get(key, []):
@@ -272,7 +285,16 @@ def evaluate_detection_rules(
                     if dedup_key in seen_deps:
                         continue
                     seen_deps.add(dedup_key)
+                    clean_version = sanitize_version(dep.version)
+                    dep_versions.append(clean_version)
                     dep_line_no = normalize_line_number(dep.line_number)
+                    dep_details: dict[str, object] = {
+                        "ecosystem": dep.ecosystem,
+                        "normalized_name": dep_norm,
+                        "group": dep.group,
+                    }
+                    if clean_version is not None:
+                        dep_details["version"] = clean_version
                     config_ev.append(
                         EvidenceItem(
                             source=format_evidence_source(dep.manifest_file, dep_line_no),
@@ -283,19 +305,17 @@ def evaluate_detection_rules(
                             status=EvidenceStatus.CONFIGURATION_CONFIRMED,
                             confidence=0.9,
                             collector=collector,
-                            details={
-                                "ecosystem": dep.ecosystem,
-                                "normalized_name": dep_norm,
-                                "group": dep.group,
-                            },
+                            details=dep_details,
                         )
                     )
 
+        resolved_version = pick_manifest_version(dep_versions)
         if source_ev:
             matches.append(
                 TechnologyMatch(
                     name=rule.name,
                     category=rule.category,
+                    version=resolved_version,
                     status=EvidenceStatus.SOURCE_CONFIRMED,
                     evidence=source_ev + config_ev[:2],
                     notes=rule.notes,
@@ -306,6 +326,7 @@ def evaluate_detection_rules(
                 TechnologyMatch(
                     name=rule.name,
                     category=rule.category,
+                    version=resolved_version,
                     status=EvidenceStatus.CONFIGURATION_CONFIRMED,
                     evidence=config_ev[:3],
                     notes="Declared in dependency/configuration manifest; no active source usage confirmed.",

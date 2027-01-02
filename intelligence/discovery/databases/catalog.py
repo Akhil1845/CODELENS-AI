@@ -16,19 +16,44 @@ import ast
 import re
 from dataclasses import dataclass, field
 
-from intelligence.detectors.pattern_matcher import _filter_non_python_lines, _matchable_lines
+from intelligence.detectors.pattern_matcher import (
+    JS_TS_EXTENSIONS,
+    _filter_non_python_lines,
+    _matchable_lines,
+    filter_env_template_lines,
+)
 from intelligence.discovery.agents.scope import dotted_name
 from intelligence.evidence.collector import (
     format_evidence_source,
     make_line_evidence,
     normalize_line_number,
+    pick_manifest_version,
+    sanitize_version,
 )
 from intelligence.repository.scanner import ScannedFile
 from intelligence.scanners.manifest_parser import DeclaredDependency, normalize_package_name
 from shared.enums import EvidenceStatus
 from shared.schemas import EvidenceItem, TechnologyMatch
 
-_JS_TS_EXTS: frozenset[str] = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"})
+_JS_TS_EXTS: frozenset[str] = JS_TS_EXTENSIONS
+_URL_CLUE_EXTS: frozenset[str] = (
+    frozenset({".py", ".sql", ".ini", ".yaml", ".yml", ".toml", ".prisma", ".cfg", ".conf", ".properties"})
+    | JS_TS_EXTENSIONS
+)
+_PRISMA_DATASOURCE_RE = re.compile(
+    r"""\bdatasource\s+[A-Za-z_][A-Za-z0-9_]*\s*\{([^}]*)\}""",
+    re.DOTALL,
+)
+_PRISMA_PROVIDER_RE = re.compile(r"""\bprovider\s*=\s*(['"])([A-Za-z0-9_-]+)\1""")
+_PRISMA_PROVIDER_TO_TECH_ID: dict[str, str] = {
+    "postgresql": "postgresql",
+    "postgres": "postgresql",
+    "mysql": "mysql",
+    "sqlite": "sqlite",
+    "sqlserver": "mssql",
+    "mongodb": "mongodb",
+    "cockroachdb": "cockroachdb",
+}
 
 
 @dataclass(frozen=True)
@@ -53,11 +78,22 @@ _DB_SPECS: tuple[_DbSpec, ...] = (
         name="PostgreSQL",
         category="database",
         py_deps=("psycopg", "psycopg2", "psycopg2-binary", "asyncpg"),
-        npm_deps=("pg", "postgres"),
+        npm_deps=("pg", "pg-pool", "postgres"),
         py_modules=("psycopg", "psycopg2", "asyncpg"),
-        npm_packages=("pg", "postgres"),
+        npm_packages=("pg", "pg-pool", "postgres"),
         url_patterns=(re.compile(r"\bpostgres(?:ql)?(?:\+[a-z0-9_]+)?://", re.IGNORECASE),),
-        init_symbols=frozenset({"connect", "create_pool", "Pool", "Client", "ConnectionPool", "AsyncConnectionPool"}),
+        init_symbols=frozenset(
+            {
+                "connect",
+                "create_pool",
+                "Pool",
+                "Client",
+                "Connection",
+                "AsyncConnection",
+                "ConnectionPool",
+                "AsyncConnectionPool",
+            }
+        ),
         query_methods=frozenset({"execute", "executemany", "fetch", "fetchrow", "fetchval", "query"}),
     ),
     _DbSpec(
@@ -297,7 +333,18 @@ _DB_SPECS: tuple[_DbSpec, ...] = (
         category="orm",
         py_deps=("sqlalchemy",),
         py_modules=("sqlalchemy",),
-        init_symbols=frozenset({"create_engine", "create_async_engine", "sessionmaker", "async_sessionmaker", "DeclarativeBase", "declarative_base", "Session"}),
+        init_symbols=frozenset(
+            {
+                "create_engine",
+                "create_async_engine",
+                "sessionmaker",
+                "async_sessionmaker",
+                "DeclarativeBase",
+                "declarative_base",
+                "Session",
+                "AsyncSession",
+            }
+        ),
         query_methods=frozenset({"execute", "scalars", "query", "commit", "add", "flush"}),
     ),
     _DbSpec(
@@ -453,15 +500,17 @@ class _DbObs:
     config_evidence: list[EvidenceItem] = field(default_factory=list)
     init_count: int = 0
     query_count: int = 0
+    manifest_versions: list[str | None] = field(default_factory=list)
     source_files: set[str] = field(default_factory=set)
     seen_keys: set[tuple[str | None, int | None, str]] = field(default_factory=set)
 
-    def add(self, bucket: list[EvidenceItem], ev: EvidenceItem, limit: int, kind: str) -> None:
+    def add(self, bucket: list[EvidenceItem], ev: EvidenceItem, limit: int, kind: str) -> bool:
         key = (ev.file_path, ev.line_start, kind)
         if key in self.seen_keys or len(bucket) >= limit:
-            return
+            return False
         self.seen_keys.add(key)
         bucket.append(ev)
+        return True
 
 
 def _mod_matches(mod: str, candidate: str) -> bool:
@@ -549,12 +598,8 @@ def _analyze_python_db_file(file: ScannedFile, obs_map: dict[str, _DbObs]) -> bo
     def _record_active(tid: str, ln: int | None, stage: str, symbol: str) -> None:
         obs = obs_map[tid]
         obs.stages.add(stage)
-        if stage == "client_or_connection_init":
-            obs.init_count += 1
-        elif stage == "query_or_operation_usage":
-            obs.query_count += 1
         obs.source_files.add(file.relative_path)
-        obs.add(
+        added = obs.add(
             obs.active_evidence,
             make_line_evidence(
                 file,
@@ -568,6 +613,11 @@ def _analyze_python_db_file(file: ScannedFile, obs_map: dict[str, _DbObs]) -> bo
             8,
             f"{stage}:{symbol}",
         )
+        if added:
+            if stage == "client_or_connection_init":
+                obs.init_count += 1
+            elif stage == "query_or_operation_usage":
+                obs.query_count += 1
 
     def _check_boto_dynamodb(call: ast.Call) -> bool:
         callee = dotted_name(call.func)
@@ -581,76 +631,143 @@ def _analyze_python_db_file(file: ScannedFile, obs_map: dict[str, _DbObs]) -> bo
                 return True
         return False
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            for base in node.bases:
+    def _resolve_init_call(call: ast.Call) -> str | None:
+        callee = dotted_name(call.func)
+        if not callee:
+            return None
+        ln = normalize_line_number(call.lineno)
+        if callee in sym_aliases:
+            for tid, sym in sym_aliases[callee]:
+                if sym in obs_map[tid].spec.init_symbols:
+                    _record_active(tid, ln, "client_or_connection_init", sym)
+                    return tid
+        elif "." in callee:
+            head, tail = callee.rsplit(".", 1)
+            for tid in mod_aliases.get(head, []):
+                if tail in obs_map[tid].spec.init_symbols:
+                    _record_active(tid, ln, "client_or_connection_init", tail)
+                    return tid
+            if "." in head:
+                mod_alias, cls_name = head.split(".", 1)
+                for tid in mod_aliases.get(mod_alias, []):
+                    if cls_name in obs_map[tid].spec.init_symbols and tail in {"from_url", "connect"}:
+                        _record_active(tid, ln, "client_or_connection_init", f"{cls_name}.{tail}")
+                        return tid
+            elif head in sym_aliases:
+                for tid, sym in sym_aliases[head]:
+                    if sym in obs_map[tid].spec.init_symbols and tail in {"from_url", "connect"}:
+                        _record_active(tid, ln, "client_or_connection_init", f"{sym}.{tail}")
+                        return tid
+        return None
+
+    def _visit_expr(node: ast.AST, local_vars: dict[str, str]) -> None:
+        if isinstance(node, ast.Call):
+            _check_boto_dynamodb(node)
+            callee = dotted_name(node.func)
+            ln = normalize_line_number(node.lineno)
+            if callee:
+                if callee in sym_aliases:
+                    for tid, sym in sym_aliases[callee]:
+                        if sym in obs_map[tid].spec.init_symbols:
+                            _record_active(tid, ln, "client_or_connection_init", sym)
+                elif "." in callee:
+                    head, tail = callee.rsplit(".", 1)
+                    if head in mod_aliases:
+                        for tid in mod_aliases[head]:
+                            if tail in obs_map[tid].spec.init_symbols:
+                                _record_active(tid, ln, "client_or_connection_init", tail)
+                    elif head in sym_aliases:
+                        for tid, sym in sym_aliases[head]:
+                            if sym in obs_map[tid].spec.init_symbols and tail in {"from_url", "connect"}:
+                                _record_active(tid, ln, "client_or_connection_init", f"{sym}.{tail}")
+                    elif "." in head:
+                        mod_alias, cls_name = head.split(".", 1)
+                        for tid in mod_aliases.get(mod_alias, []):
+                            if cls_name in obs_map[tid].spec.init_symbols and tail in {"from_url", "connect"}:
+                                _record_active(tid, ln, "client_or_connection_init", f"{cls_name}.{tail}")
+                    elif head in local_vars:
+                        tid = local_vars[head]
+                        if tail in obs_map[tid].spec.query_methods:
+                            _record_active(tid, ln, "query_or_operation_usage", tail)
+            for arg in node.args:
+                _visit_expr(arg, local_vars)
+            for kw in node.keywords:
+                _visit_expr(kw.value, local_vars)
+            _visit_expr(node.func, local_vars)
+            return
+        for child in ast.iter_child_nodes(node):
+            _visit_expr(child, local_vars)
+
+    def _visit_stmt(stmt: ast.stmt, local_vars: dict[str, str]) -> None:
+        if isinstance(stmt, ast.ClassDef):
+            for base in stmt.bases:
                 bname = dotted_name(base)
                 if not bname:
                     continue
                 if bname in sym_aliases:
                     for tid, sym in sym_aliases[bname]:
                         if sym in obs_map[tid].spec.init_symbols:
-                            _record_active(tid, normalize_line_number(node.lineno), "client_or_connection_init", sym)
+                            _record_active(tid, normalize_line_number(stmt.lineno), "client_or_connection_init", sym)
                 elif "." in bname:
                     head, tail = bname.rsplit(".", 1)
                     for tid in mod_aliases.get(head, []):
                         if tail in obs_map[tid].spec.init_symbols:
-                            _record_active(tid, normalize_line_number(node.lineno), "client_or_connection_init", tail)
-        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
-            callee = dotted_name(node.value.func)
-            if callee:
-                hit_tid: str | None = None
-                if callee in sym_aliases:
-                    for tid, sym in sym_aliases[callee]:
-                        if sym in obs_map[tid].spec.init_symbols:
-                            hit_tid = tid
-                            _record_active(tid, normalize_line_number(node.lineno), "client_or_connection_init", sym)
-                elif "." in callee:
-                    head, tail = callee.rsplit(".", 1)
-                    for tid in mod_aliases.get(head, []):
-                        if tail in obs_map[tid].spec.init_symbols:
-                            hit_tid = tid
-                            _record_active(tid, normalize_line_number(node.lineno), "client_or_connection_init", tail)
-                    if hit_tid is None and "." in head:
-                        mod_alias, cls_name = head.split(".", 1)
-                        for tid in mod_aliases.get(mod_alias, []):
-                            if cls_name in obs_map[tid].spec.init_symbols and tail in {"from_url", "connect"}:
-                                hit_tid = tid
-                                _record_active(tid, normalize_line_number(node.lineno), "client_or_connection_init", f"{cls_name}.{tail}")
+                            _record_active(tid, normalize_line_number(stmt.lineno), "client_or_connection_init", tail)
+            cls_vars = dict(local_vars)
+            for child in stmt.body:
+                _visit_stmt(child, cls_vars)
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fn_vars = dict(local_vars)
+            for child in stmt.body:
+                _visit_stmt(child, fn_vars)
+        elif isinstance(stmt, ast.Assign):
+            hit_tid: str | None = None
+            if isinstance(stmt.value, ast.Call):
+                hit_tid = _resolve_init_call(stmt.value)
+            _visit_expr(stmt.value, local_vars)
+            for t in stmt.targets:
+                tn = dotted_name(t)
+                if not tn:
+                    continue
                 if hit_tid:
-                    for t in node.targets:
-                        tn = dotted_name(t)
-                        if tn:
-                            db_vars[tn] = hit_tid
-        elif isinstance(node, ast.Call):
-            _check_boto_dynamodb(node)
-            callee = dotted_name(node.func)
-            if not callee:
-                continue
-            ln = normalize_line_number(node.lineno)
-            if callee in sym_aliases:
-                for tid, sym in sym_aliases[callee]:
-                    if sym in obs_map[tid].spec.init_symbols:
-                        _record_active(tid, ln, "client_or_connection_init", sym)
-            elif "." in callee:
-                head, tail = callee.rsplit(".", 1)
-                if head in mod_aliases:
-                    for tid in mod_aliases[head]:
-                        if tail in obs_map[tid].spec.init_symbols:
-                            _record_active(tid, ln, "client_or_connection_init", tail)
-                elif head in sym_aliases:
-                    for tid, sym in sym_aliases[head]:
-                        if sym in obs_map[tid].spec.init_symbols and tail in {"from_url", "connect"}:
-                            _record_active(tid, ln, "client_or_connection_init", f"{sym}.{tail}")
-                elif "." in head:
-                    mod_alias, cls_name = head.split(".", 1)
-                    for tid in mod_aliases.get(mod_alias, []):
-                        if cls_name in obs_map[tid].spec.init_symbols and tail in {"from_url", "connect"}:
-                            _record_active(tid, ln, "client_or_connection_init", f"{cls_name}.{tail}")
-                elif head in db_vars:
-                    tid = db_vars[head]
-                    if tail in obs_map[tid].spec.query_methods:
-                        _record_active(tid, ln, "query_or_operation_usage", tail)
+                    local_vars[tn] = hit_tid
+                else:
+                    local_vars.pop(tn, None)
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            hit_tid = None
+            if isinstance(stmt.value, ast.Call):
+                hit_tid = _resolve_init_call(stmt.value)
+            _visit_expr(stmt.value, local_vars)
+            tn = dotted_name(stmt.target)
+            if tn:
+                if hit_tid:
+                    local_vars[tn] = hit_tid
+                else:
+                    local_vars.pop(tn, None)
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            for item in stmt.items:
+                hit_tid = None
+                if isinstance(item.context_expr, ast.Call):
+                    hit_tid = _resolve_init_call(item.context_expr)
+                _visit_expr(item.context_expr, local_vars)
+                if item.optional_vars is not None:
+                    tn = dotted_name(item.optional_vars)
+                    if tn:
+                        if hit_tid:
+                            local_vars[tn] = hit_tid
+                        else:
+                            local_vars.pop(tn, None)
+            for child in stmt.body:
+                _visit_stmt(child, local_vars)
+        else:
+            for child_node in ast.iter_child_nodes(stmt):
+                if isinstance(child_node, ast.stmt):
+                    _visit_stmt(child_node, local_vars)
+                elif isinstance(child_node, ast.expr):
+                    _visit_expr(child_node, local_vars)
+
+    for top_stmt in tree.body:
+        _visit_stmt(top_stmt, db_vars)
     return True
 
 
@@ -662,15 +779,24 @@ _JS_REQ_RE = re.compile(
 )
 
 
+_JS_ASSIGN_DB_INIT_RE = re.compile(
+    r"""^\s*(?:(?:export\s+)?(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?(?:new\s+)?([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)\s*\("""
+)
+_JS_DB_QUERY_CALL_RE = re.compile(
+    r"""\b([A-Za-z_$][\w$]*)\s*\.\s*([A-Za-z_$][\w$]*)\s*\("""
+)
+
+
 def _analyze_jsts_db_file(file: ScannedFile, obs_map: dict[str, _DbObs]) -> None:
     ext = file.extension.lower()
     if ext not in _JS_TS_EXTS or not isinstance(file.content, str):
         return
-    norm_ext = ".js" if ext in {".mjs", ".cjs"} else (".ts" if ext in {".mts", ".cts"} else ext)
-    code = "\n".join(_filter_non_python_lines(norm_ext, file.content.splitlines()))
-    alias_to_tids: dict[str, list[str]] = {}
+    code_lines = _filter_non_python_lines(ext, file.content.splitlines())
+    code = "\n".join(code_lines)
+    # local_name -> list[(tech_id, imported_symbol)] where "*"/"default" denote module/default import.
+    alias_to_targets: dict[str, list[tuple[str, str]]] = {}
 
-    def _register_pkg(pkg: str, ln: int, local_names: list[str]) -> None:
+    def _register_pkg(pkg: str, ln: int, local_pairs: list[tuple[str, str]]) -> None:
         for spec in _DB_SPECS:
             if any(pkg == p or pkg.startswith(f"{p}/") for p in spec.npm_packages):
                 obs = obs_map[spec.tech_id]
@@ -690,71 +816,127 @@ def _analyze_jsts_db_file(file: ScannedFile, obs_map: dict[str, _DbObs]) -> None
                     3,
                     f"js_imp:{pkg}",
                 )
-                for ln_name in local_names:
-                    alias_to_tids.setdefault(ln_name, []).append(spec.tech_id)
+                for imported_sym, local_name in local_pairs:
+                    alias_to_targets.setdefault(local_name, []).append((spec.tech_id, imported_sym))
 
     for m in _JS_IMP_RE.finditer(code):
         if m.group(1):
             continue
         clause, pkg = m.group(2), m.group(4)
-        locals_found: list[str] = []
+        pairs: list[tuple[str, str]] = []
         named = re.search(r"\{([^}]*)\}", clause)
         if named:
             for item in named.group(1).split(","):
                 item = item.strip()
                 if not item or re.match(r"^type\s+", item):
                     continue
-                locals_found.append(re.split(r"\s+as\s+", item, maxsplit=1)[-1].strip())
+                if " as " in item:
+                    orig, local = item.split(" as ", 1)
+                    pairs.append((orig.strip(), local.strip()))
+                else:
+                    pairs.append((item, item))
         else:
-            d = re.sub(r"^\*\s+as\s+", "", clause).strip().split(",")[0].strip()
-            if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", d):
-                locals_found.append(d)
-        _register_pkg(pkg, code.count("\n", 0, m.start()) + 1, locals_found)
+            d = clause.strip()
+            if d.startswith("*"):
+                ns_m = re.match(r"^\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$", d)
+                if ns_m:
+                    pairs.append(("*", ns_m.group(1)))
+            else:
+                first = d.split(",", 1)[0].strip()
+                if re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", first):
+                    pairs.append(("default", first))
+        _register_pkg(pkg, code.count("\n", 0, m.start()) + 1, pairs)
 
     for m in _JS_REQ_RE.finditer(code):
         lhs, pkg = m.group(1).strip(), m.group(3)
-        locals_found = []
+        pairs = []
         if lhs.startswith("{") and lhs.endswith("}"):
             for raw in lhs[1:-1].split(","):
-                locals_found.append(raw.split(":", 1)[-1].strip())
+                tok = raw.strip()
+                if not tok:
+                    continue
+                if ":" in tok:
+                    orig, local = tok.split(":", 1)
+                    pairs.append((orig.strip(), local.strip()))
+                else:
+                    pairs.append((tok, tok))
         else:
-            locals_found.append(lhs)
-        _register_pkg(pkg, code.count("\n", 0, m.start()) + 1, locals_found)
+            pairs.append(("*", lhs))
+        _register_pkg(pkg, code.count("\n", 0, m.start()) + 1, pairs)
 
-    if not alias_to_tids:
+    if not alias_to_targets:
         return
 
-    for alias, tids in alias_to_tids.items():
-        for tid in set(tids):
+    def _record_js_active(tid: str, ln: int, stage: str, symbol: str) -> None:
+        obs = obs_map[tid]
+        obs.stages.add(stage)
+        obs.source_files.add(file.relative_path)
+        added = obs.add(
+            obs.active_evidence,
+            make_line_evidence(
+                file,
+                line_number=ln,
+                snippet=None,
+                collector="database_detector",
+                status=EvidenceStatus.SOURCE_CONFIRMED,
+                confidence=0.92 if stage == "client_or_connection_init" else 0.94,
+                details={"technology": tid, "stage": stage, "detection_method": "js_ts_call", "symbol": symbol},
+            ),
+            6,
+            f"js_{stage}:{symbol}",
+        )
+        if added:
+            if stage == "client_or_connection_init":
+                obs.init_count += 1
+            elif stage == "query_or_operation_usage":
+                obs.query_count += 1
+
+    def _resolve_js_init(callee: str) -> tuple[str, str] | None:
+        if "." in callee:
+            head, tail = callee.split(".", 1)
+            for tid, imported_sym in alias_to_targets.get(head, []):
+                if imported_sym in {"*", "default"} and tail in obs_map[tid].spec.init_symbols:
+                    return tid, tail
+            return None
+        for tid, imported_sym in alias_to_targets.get(callee, []):
             spec = obs_map[tid].spec
-            # Check constructor / init call on verified alias or alias.<init_symbol>
-            for sym in spec.init_symbols:
-                pat = (
-                    re.compile(rf"\b(?:new\s+)?{re.escape(alias)}\s*\(")
-                    if alias == sym
-                    else re.compile(rf"\b(?:new\s+)?{re.escape(alias)}\s*\.\s*{re.escape(sym)}\s*\(")
-                )
-                hit = pat.search(code)
-                if hit:
-                    obs = obs_map[tid]
-                    obs.stages.add("client_or_connection_init")
-                    obs.init_count += 1
-                    obs.source_files.add(file.relative_path)
-                    obs.add(
-                        obs.active_evidence,
-                        make_line_evidence(
-                            file,
-                            line_number=code.count("\n", 0, hit.start()) + 1,
-                            snippet=None,
-                            collector="database_detector",
-                            status=EvidenceStatus.SOURCE_CONFIRMED,
-                            confidence=0.92,
-                            details={"technology": tid, "stage": "client_or_connection_init", "detection_method": "js_ts_call", "symbol": sym},
-                        ),
-                        6,
-                        f"js_init:{sym}",
-                    )
-                    break
+            if imported_sym in spec.init_symbols:
+                return tid, imported_sym
+            if imported_sym in {"*", "default"} and (
+                callee in spec.init_symbols or spec.tech_id in {"knex", "drizzle", "sequelize"}
+            ):
+                return tid, callee
+        return None
+
+    client_vars: dict[str, str] = {}
+    for line_no, code_line in enumerate(code_lines, start=1):
+        if not code_line.strip():
+            continue
+        if assign_m := _JS_ASSIGN_DB_INIT_RE.match(code_line):
+            var_name, callee = assign_m.group(1), assign_m.group(2)
+            resolved = _resolve_js_init(callee)
+            if resolved is not None:
+                tid, sym = resolved
+                client_vars[var_name] = tid
+                _record_js_active(tid, line_no, "client_or_connection_init", sym)
+                continue
+        for call_m in _JS_DB_QUERY_CALL_RE.finditer(code_line):
+            recv, method = call_m.group(1), call_m.group(2)
+            if recv in client_vars:
+                tid = client_vars[recv]
+                if method in obs_map[tid].spec.query_methods:
+                    _record_js_active(tid, line_no, "query_or_operation_usage", method)
+                    continue
+            init_hit = _resolve_js_init(f"{recv}.{method}")
+            if init_hit is not None:
+                _record_js_active(init_hit[0], line_no, "client_or_connection_init", init_hit[1])
+        # Also catch bare/decorator init calls such as @Entity(), new PrismaClient(), connect().
+        for alias, targets in alias_to_targets.items():
+            for tid, imported_sym in set(targets):
+                spec = obs_map[tid].spec
+                if imported_sym in spec.init_symbols:
+                    if re.search(rf"\b(?:new\s+)?{re.escape(alias)}\s*\(", code_line):
+                        _record_js_active(tid, line_no, "client_or_connection_init", imported_sym)
 
 
 def discover_databases_and_orms(
@@ -793,6 +975,44 @@ def discover_databases_and_orms(
                     f"cfg:{f.relative_path}",
                 )
 
+        if ext == ".prisma":
+            cleaned_prisma = "\n".join(
+                _filter_non_python_lines(".prisma", f.content.splitlines())
+            )
+            for ds_m in _PRISMA_DATASOURCE_RE.finditer(cleaned_prisma):
+                prov_m = _PRISMA_PROVIDER_RE.search(ds_m.group(1))
+                if not prov_m:
+                    continue
+                provider_raw = prov_m.group(2).lower()
+                tid = _PRISMA_PROVIDER_TO_TECH_ID.get(provider_raw)
+                if not tid:
+                    continue
+                abs_pos = ds_m.start(1) + prov_m.start()
+                ln = cleaned_prisma.count("\n", 0, abs_pos) + 1
+                obs = obs_map[tid]
+                obs.stages.add("configuration_only")
+                obs.add(
+                    obs.config_evidence,
+                    EvidenceItem(
+                        source=format_evidence_source(f.relative_path, ln),
+                        file_path=f.relative_path,
+                        line_start=ln,
+                        line_end=ln,
+                        snippet=None,
+                        status=EvidenceStatus.CONFIGURATION_CONFIRMED,
+                        confidence=0.92,
+                        collector="database_detector",
+                        details={
+                            "technology": tid,
+                            "stage": "configuration_only",
+                            "detection_method": "prisma_datasource",
+                            "provider": provider_raw,
+                        },
+                    ),
+                    2,
+                    f"prisma_ds:{f.relative_path}:{ln}",
+                )
+
         if ext == ".py":
             if not _analyze_python_db_file(f, obs_map):
                 py_parse_errors += 1
@@ -802,8 +1022,12 @@ def discover_databases_and_orms(
             _analyze_jsts_db_file(f, obs_map)
 
         # Safe URL-scheme clues on comment-filtered code (never store raw URL or credentials!).
-        if ext in {".py", ".js", ".ts", ".mjs", ".cjs", ".sql", ".ini", ".yaml", ".yml", ".toml"} or name.endswith((".example", ".sample", ".template")):
-            _raw_lines, matchable = _matchable_lines(f)
+        is_env_template = name.endswith((".example", ".sample", ".template"))
+        if ext in _URL_CLUE_EXTS or is_env_template:
+            if is_env_template:
+                matchable = filter_env_template_lines(f.content.splitlines())
+            else:
+                _raw_lines, matchable = _matchable_lines(f)
             filtered_text = "\n".join(matchable)
             for spec in _DB_SPECS:
                 if not spec.url_patterns:
@@ -845,6 +1069,17 @@ def discover_databases_and_orms(
             obs = obs_map[spec.tech_id]
             obs.stages.add("manifest_declaration")
             dep_ln: int | None = normalize_line_number(dep.line_number)
+            clean_version = sanitize_version(dep.version)
+            obs.manifest_versions.append(clean_version)
+            dep_details: dict[str, object] = {
+                "technology": spec.tech_id,
+                "stage": "manifest_declaration",
+                "detection_method": "manifest_dependency",
+                "ecosystem": dep.ecosystem,
+                "normalized_name": norm,
+            }
+            if clean_version is not None:
+                dep_details["version"] = clean_version
             obs.add(
                 obs.config_evidence,
                 EvidenceItem(
@@ -856,7 +1091,7 @@ def discover_databases_and_orms(
                     status=EvidenceStatus.CONFIGURATION_CONFIRMED,
                     confidence=0.9,
                     collector="database_detector",
-                    details={"technology": spec.tech_id, "stage": "manifest_declaration", "detection_method": "manifest_dependency", "ecosystem": dep.ecosystem, "normalized_name": norm},
+                    details=dep_details,
                 ),
                 3,
                 f"manifest:{dep.manifest_file}:{norm}:{dep_ln}",
@@ -896,6 +1131,7 @@ def discover_databases_and_orms(
             TechnologyMatch(
                 name=obs.spec.name,
                 category=obs.spec.category,
+                version=pick_manifest_version(obs.manifest_versions),
                 status=status,
                 evidence=ev,
                 notes=note,

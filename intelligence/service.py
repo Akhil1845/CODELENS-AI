@@ -77,12 +77,16 @@ def _merge_framework_matches(
 ) -> list[TechnologyMatch]:
     """Deduplicate frameworks, preferring richer AST-backed API framework entries."""
     merged: list[TechnologyMatch] = []
-    seen: set[tuple[str, str]] = set()
+    index_by_key: dict[tuple[str, str], int] = {}
     for match in [*api_frameworks, *rule_frameworks]:
         key = (match.name.strip().lower(), match.category)
-        if key in seen:
+        existing_idx = index_by_key.get(key)
+        if existing_idx is not None:
+            existing = merged[existing_idx]
+            if existing.version is None and match.version is not None:
+                merged[existing_idx] = existing.model_copy(update={"version": match.version})
             continue
-        seen.add(key)
+        index_by_key[key] = len(merged)
         merged.append(match)
     return merged
 
